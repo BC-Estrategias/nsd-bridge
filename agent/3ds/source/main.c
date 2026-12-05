@@ -17,6 +17,7 @@
 
 #include "access_ui.h"
 #include "alog.h"
+#include "aurora.h"
 #include "installer.h"
 #include "titles.h"
 #include "translations.h"
@@ -26,14 +27,13 @@
 #include "ui_internal.h"
 #include "updater.h"
 #include "ndp/ndp_access_file.h"
-#include "ndp/ndp_keystore_file.h"
 #include "ndp/ndp_posix_fs.h"
 #include "ndp/ndp_server.h"
 #include "ndp_web_assets_data.h"
 
 #define AGENT_PORT NDP_DEFAULT_PORT
 /* The web page (file manager for the browser) is served on its own port by this same app. It is on when the app
- * starts and R turns it off/on; it needs the same pairing as the CLI, and the console stays READ_ONLY until X. */
+ * starts and R turns it off/on; the console stays READ_ONLY until X. */
 #define AGENT_WEB_PORT 8080
 #ifndef AGENT_WEB_DEFAULT
 #define AGENT_WEB_DEFAULT 1
@@ -42,20 +42,13 @@
 /* The agent starts READ_ONLY: nothing can be written until the person at the console presses X (DEVELOPMENT mode).
  * Even then writes only reach the folders opened in the on-console folder editor (A), never the protected system
  * zones. A developer build that starts with writes already on is made with `NDEV_DEV=1 ./scripts/build-3ds.sh`.
- * Every computer must be paired first (AGENT_AUTH_REQUIRED, spec §4). */
+ * There is no pairing: anyone reachable on the LAN while the app is open can connect (see SECURITY.md). */
 #ifndef AGENT_START_MODE
 #define AGENT_START_MODE NDP_MODE_READ_ONLY
 #endif
-/* 1 = pairing + HMAC required (the default and the only setting fit for distribution); 0 = no auth (tests). */
-#ifndef AGENT_AUTH_REQUIRED
-#define AGENT_AUTH_REQUIRED 1
-#endif
 #define AGENT_DIR "sdmc:/3ds/nintendo-dev-agent"
 #define CONFIG_DIR AGENT_DIR "/config"
-#define KEYS_FILE CONFIG_DIR "/pairing.bin"
 #define ACCESS_FILE CONFIG_DIR "/access.bin"
-#define PAIRING_WINDOW_MS 120000u
-#define FORGET_CONFIRM_MS 5000u
 #define SOC_ALIGN 0x1000
 #define SOC_BUFSIZE 0x400000 /* 4 MiB: with the larger receive windows (nettune.h) 8 connections need more than the old 1 MiB */
 #define SOC_BUFSIZE_MIN 0x100000
@@ -209,8 +202,7 @@ static void srv_log(void *ctx, const char *line) {
   alog("%s", line);
 }
 
-/* Secure random from the console's PS service. There is deliberately no fallback: a weak nonce would
- * undermine authentication, so when PS fails the agent reports an error and refuses to pair/authenticate. */
+/* Secure random from the console's PS service, for the HELLO device nonce. */
 static int random_bytes(void *ctx, uint8_t *out, size_t n) {
   (void)ctx;
   if (g_ps_ok && R_SUCCEEDED(PS_GenerateRandomBytes(out, n))) return 0;
@@ -377,15 +369,14 @@ static int install_url_cb(void *ctx, const char *url, const char *path, const ui
   (void)ctx;
 #ifndef AGENT_TEXT_UI
   if (!g_recv_open) { snprintf(detail, cap, "open Installer > Receive from the browser on the console first"); return NDP_ST_BUSY; }
-  if (installer_busy()) { snprintf(detail, cap, "an install is already in progress or waiting for confirmation"); return NDP_ST_BUSY; }
   if (path) {
     char full[NDP_PATH_MAX + 8];
     snprintf(full, sizeof full, "sdmc:%s", path);
-    if (!installer_start_file(full, sha256, seed)) { snprintf(detail, cap, "the console is busy updating or installing"); return NDP_ST_BUSY; }
+    if (!installer_enqueue_file(full, sha256, seed)) { snprintf(detail, cap, "could not queue the install (the queue is full)"); return NDP_ST_BUSY; }
     alog("Install: request from the browser (file %.60s)", path);
     return NDP_OK;
   }
-  if (!installer_start_url(url, sha256, seed)) { snprintf(detail, cap, "the console is busy updating or installing"); return NDP_ST_BUSY; }
+  if (!installer_enqueue_url(url, sha256, seed)) { snprintf(detail, cap, "could not queue the install (the queue is full)"); return NDP_ST_BUSY; }
   alog("Install: request from the browser (%.60s)", url);
   return NDP_OK;
 #else
@@ -395,10 +386,7 @@ static int install_url_cb(void *ctx, const char *url, const char *path, const ui
 #endif
 }
 
-static ndp_keystore g_keys;
 static ndp_access g_access; /* the folders the owner opened (edited on the console, never over the network) */
-static bool g_keys_dirty_warn = false;     /* the last save failed */
-static uint64_t g_forget_armed_until = 0;  /* SELECT pressed once: a second press before this time forgets everything */
 
 #ifndef AGENT_TEXT_UI
 /* Used by the Sources screen's destination picker: true when `path` ("/roms", no "sdmc:") is open for writing, the same rule
@@ -410,16 +398,6 @@ bool nsd_write_allowed(const char *path) {
 }
 #endif
 
-/* The key store is written by the server after a pairing/forget; it lives in the config folder, which
- * no protocol command can read or write. */
-static void keys_changed(void *ctx, const ndp_keystore *keys) {
-  int rc;
-  (void)ctx;
-  rc = ndp_keystore_save_file(keys, KEYS_FILE);
-  g_keys_dirty_warn = rc != 0;
-  if (rc != 0) alog("ERR: cannot save pairing keys (%d): pairing will be lost when the agent exits", rc);
-}
-
 /* Applies the owner's list as the access policy and saves it. Called by the folder editor after each change. */
 static int access_changed(const ndp_access *list) {
   static ndp_policy pol; /* ~8 KB: static, the main thread's stack is only 32 KB */
@@ -429,24 +407,6 @@ static int access_changed(const ndp_access *list) {
   rc = ndp_access_save_file(list, ACCESS_FILE);
   if (rc != 0) alog("ERR: cannot save the folder list (%d): it will be lost when the agent exits", rc);
   return rc;
-}
-
-/* Opens the pairing window: the console generates the code and shows it on the TOP screen only —
- * it is never written to the log (which the protocol can read). */
-static void open_pairing(void) {
-  uint8_t code[NDP_CODE_BYTES];
-  if (!AGENT_AUTH_REQUIRED) return;
-  if (ndp_server_pairing_remaining_ms(&g_srv) > 0) {
-    ndp_server_close_pairing(&g_srv);
-    memset(code, 0, sizeof code);
-    return;
-  }
-  if (random_bytes(NULL, code, sizeof code) != 0) {
-    alog("Pairing unavailable: no secure random source");
-    return;
-  }
-  ndp_server_open_pairing(&g_srv, code, PAIRING_WINDOW_MS);
-  memset(code, 0, sizeof code);
 }
 
 static void set_err(const char *fmt, unsigned long v) { snprintf(g_err, sizeof g_err, fmt, v); }
@@ -649,37 +609,10 @@ static void draw(uint64_t now) {
     if (whole) printf("Open   : " C_RED "WHOLE SD CARD" C_RESET " (read%s)\n", writes ? "+write" : "");
     else printf("Open   : agent folder + %d more (%d writable)\n", reads, writes);
   }
-  if (!AGENT_AUTH_REQUIRED) printf("Auth   : " C_RED "NONE" C_RESET " (test build)\n");
-  else printf("Auth   : required - %d paired\n", g_srv.keys.count);
   hms(up, sizeof up, now - g_start_ms);
   printf("Uptime : %s   Requests: %lu\n", up, (unsigned long)g_srv.requests);
   if (g_err[0]) printf("\n" C_RED "%s" C_RESET "\n", g_err);
-  if (g_keys_dirty_warn) printf(C_RED "Pairing not saved (SD error)" C_RESET "\n");
-  if (AGENT_AUTH_REQUIRED) {
-    uint32_t left = ndp_server_pairing_remaining_ms(&g_srv);
-    if (ndp_server_pair2_pending(&g_srv)) {
-      /* a page or computer asked to pair: the number is shown here and there; the person compares and answers */
-      unsigned sas = (unsigned)g_srv.pairing.p2_sas;
-      printf("\n" C_YELLOW "PAIRING REQUEST" C_RESET " from %s\n\"%s\"\nNumber: " C_CYAN "%03u %03u" C_RESET "\n"
-             "Same number on the page / computer?\n" C_GREEN "A = YES, pair" C_RESET "   " C_RED "B = NO" C_RESET "\n",
-             g_srv.pairing.p2_peer, g_srv.pairing.p2_label, sas / 1000u, sas % 1000u);
-      {
-        int rep = ndp_keystore_replace_target(&g_srv.keys, g_srv.pairing.p2_label);
-        if (rep >= 0) printf("(replaces the earlier pairing \"%s\")\n", g_srv.keys.keys[rep].label);
-      }
-    } else if (left > 0) {
-      char text[NDP_CODE_TEXT];
-      ndp_code_encode(g_srv.pairing.code, text);
-      printf("\n" C_YELLOW "PAIRING OPEN" C_RESET " (%lu s)\nOn the page: click Pair. Or: ndev pair <ip>\n"
-             "Older way, the code: " C_CYAN "%s" C_RESET "\n",
-             (unsigned long)((left + 999) / 1000), text);
-    } else if (g_forget_armed_until > now) {
-      printf("\n" C_RED "Press SELECT again to forget ALL paired computers" C_RESET "\n");
-    } else {
-      printf("\n\n\n");
-    }
-  }
-  printf("\nA = folders   Y = pair   X = mode   R = web page\nSELECT x2 = forget pairings   START = Exit\n");
+  printf("\nA = folders   X = mode   R = web page   START = Exit\n");
 
   consoleSelect(&g_bot);
   consoleClear();
@@ -731,7 +664,6 @@ static void build_model(ui_model *m, uint64_t now) {
   m->web_port = (unsigned)g_srv.web_port;
   m->web_on = g_web_on;
   m->web_up = g_web_listening;
-  m->web_open = g_srv.web_open;
   m->web_peer = g_srv.web_client_fd >= 0 ? g_srv.web_peer : "";
   m->bridge_peer = g_srv.client_fd >= 0 ? g_srv.peer : "";
   m->read_only = g_srv.agent_cfg.mode == NDP_MODE_READ_ONLY;
@@ -741,27 +673,6 @@ static void build_model(ui_model *m, uint64_t now) {
     if (g_access.e[i].level == NDP_LVL_WRITE) m->writable_folders++;
     if (strcmp(g_access.e[i].path, "/") == 0) m->whole_sd = true;
   }
-  m->auth_required = AGENT_AUTH_REQUIRED;
-  m->paired_n = g_srv.keys.count;
-  for (i = 0; i < g_srv.keys.count && i < NDP_MAX_KEYS; i++) snprintf(m->paired_label[i], sizeof m->paired_label[i], "%s", g_srv.keys.keys[i].label);
-  if (AGENT_AUTH_REQUIRED) {
-    uint32_t left = ndp_server_pairing_remaining_ms(&g_srv);
-    if (ndp_server_pair2_pending(&g_srv)) {
-      int rep;
-      m->pairing = 2;
-      m->sas = (unsigned)g_srv.pairing.p2_sas;
-      m->p2_peer = g_srv.pairing.p2_peer;
-      m->p2_label = g_srv.pairing.p2_label;
-      rep = ndp_keystore_replace_target(&g_srv.keys, g_srv.pairing.p2_label);
-      m->p2_replaces = rep >= 0 ? g_srv.keys.keys[rep].label : "";
-    } else if (left > 0) {
-      m->pairing = 1;
-      m->left_s = (left + 999) / 1000;
-      ndp_code_encode(g_srv.pairing.code, m->code);
-    }
-    m->forget_armed = g_forget_armed_until > now;
-  }
-  m->keys_warn = g_keys_dirty_warn;
   m->is_new3ds = g_is_new3ds;
   m->recv_open = g_recv_open;
   m->battery = g_battery;
@@ -869,7 +780,6 @@ int main(int argc, char **argv) {
   cfg.platform = "3ds";
   cfg.agent_version = NDP_AGENT_VERSION;
   cfg.mode = AGENT_START_MODE;
-  cfg.auth = AGENT_AUTH_REQUIRED ? "required" : "none";
   cfg.max_frame = NDP_DEFAULT_MAX_FRAME;
   cfg.random_bytes = random_bytes;
   cfg.device_info = device_info;
@@ -895,17 +805,11 @@ int main(int argc, char **argv) {
   memset(&plat, 0, sizeof plat);
   plat.now_ms = now_ms;
   plat.log = srv_log;
-  plat.keys_changed = keys_changed;
   ndp_server_init(&g_srv, &plat, &cfg);
   g_web_assets.index_gz = ndp_web_index_gz;
   g_web_assets.index_gz_len = ndp_web_index_gz_len;
   g_web_assets.version = ndp_web_version;
   ndp_server_set_web(&g_srv, &g_web_assets);
-  {
-    /* the page needs no pairing unless this file exists (the CLI and the MCP always pair) */
-    struct stat wb;
-    ndp_server_set_web_open(&g_srv, stat(CONFIG_DIR "/require-web-pairing", &wb) != 0);
-  }
 
   {
     struct stat sb;
@@ -922,17 +826,6 @@ int main(int argc, char **argv) {
     else if (ar == 0) alog("Loaded %d opened folder(s)", g_access.count);
     { static ndp_policy pol; ndp_access_to_policy(&g_access, &pol); ndp_server_set_policy(&g_srv, &pol); }
   }
-  if (AGENT_AUTH_REQUIRED) {
-    int lr = ndp_keystore_load_file(&g_keys, KEYS_FILE);
-    if (lr < 0) alog("WARN: pairing file is corrupt: ignored (no computer is paired)");
-    else if (lr == 0) alog("Loaded %d paired computer(s)", g_keys.count);
-    if (!g_keys.has_device_id && random_bytes(NULL, g_keys.device_id, sizeof g_keys.device_id) == 0) {
-      g_keys.has_device_id = 1;
-      keys_changed(NULL, &g_keys);
-    }
-    ndp_server_set_keys(&g_srv, &g_keys);
-  }
-
 #ifndef AGENT_TEXT_UI
   refresh_sd_free();
 #endif
@@ -942,6 +835,7 @@ int main(int argc, char **argv) {
   titles_init();
   tr_init();
   src_init();
+  aurora_init();
   LightLock_Init(&g_src_link_lock);
   refresh_pending();
 #else
@@ -954,31 +848,12 @@ int main(int argc, char **argv) {
     bool changed;
 #ifdef AGENT_TEXT_UI
     hidScanInput();
-    if (!access_ui_active() && ndp_server_pair2_pending(&g_srv) && (hidKeysDown() & (KEY_A | KEY_B))) {
-      int yes = (hidKeysDown() & KEY_A) != 0;
-      alog(yes ? "Pairing approved" : "Pairing refused");
-      (void)ndp_server_pair2_decide(&g_srv, yes);
-      draw_pending = true;
-    } else if (access_ui_active()) {
+    if (access_ui_active()) {
       /* the folder editor owns the buttons while it is open (START closes it, it does not quit the agent) */
       if (access_ui_handle(hidKeysDown())) draw_pending = true;
     } else if (hidKeysDown() & KEY_START) break;
     else if (hidKeysDown() & KEY_A) {
       access_ui_open(&g_access, access_changed);
-      draw_pending = true;
-    }
-    if (!access_ui_active() && AGENT_AUTH_REQUIRED && (hidKeysDown() & KEY_Y)) {
-      open_pairing();
-      draw_pending = true;
-    }
-    if (!access_ui_active() && AGENT_AUTH_REQUIRED && (hidKeysDown() & KEY_SELECT)) {
-      uint64_t t = now_ms(NULL);
-      if (g_forget_armed_until > t) {
-        ndp_server_clear_keys(&g_srv);
-        g_forget_armed_until = 0;
-      } else {
-        g_forget_armed_until = t + FORGET_CONFIRM_MS;
-      }
       draw_pending = true;
     }
     if (!access_ui_active() && (hidKeysDown() & KEY_R)) {
@@ -1039,37 +914,16 @@ int main(int argc, char **argv) {
             alog("Mode -> %s", ndp_mode_name(next));
             break;
           }
-          case UI_PAIR: open_pairing(); break;
           case UI_WEB:
             g_web_on = !g_web_on;
             alog("Web page -> %s", g_web_on ? "on" : "off");
             sync_web();
             break;
-          case UI_FORGET:
-            if (!AGENT_AUTH_REQUIRED) break;
-            if (g_forget_armed_until > t) {
-              ndp_server_clear_keys(&g_srv);
-              g_forget_armed_until = 0;
-            } else {
-              g_forget_armed_until = t + FORGET_CONFIRM_MS;
-            }
-            break;
-          case UI_UNPAIR_ONE: {
-            int idx = ui_arg();
-            if (idx >= 0 && idx < g_srv.keys.count) {
-              uint8_t kid[4];
-              char label[NDP_LABEL_MAX + 1];
-              memcpy(kid, g_srv.keys.keys[idx].key_id, 4);
-              snprintf(label, sizeof label, "%s", g_srv.keys.keys[idx].label);
-              if (ndp_server_forget_key(&g_srv, kid) == 0) alog("Unpaired \"%s\"", label);
-            }
-            break;
-          }
           case UI_INST_SD:
-            if (!installer_start_file(ui_arg_str(), NULL, NULL)) alog("Install: busy, not started");
+            if (!installer_enqueue_file(ui_arg_str(), NULL, NULL)) alog("Install: the queue is full, not started");
             break;
           case UI_SRC_INSTALL:
-            if (!installer_start_url(ui_arg_str(), NULL, NULL)) alog("Sources: busy, the .cia was not sent to the installer");
+            if (!installer_enqueue_url(ui_arg_str(), NULL, NULL)) alog("Sources: the install queue is full, the .cia was not sent");
             break;
           case UI_TR_LINK: {
             /* the link of the translations share; the keyboard takes over the screen */
@@ -1140,7 +994,7 @@ int main(int argc, char **argv) {
               /* like FBI: a bare address is taken as http:// */
               if (strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0) snprintf(full, sizeof full, "http://%s", url);
               else snprintf(full, sizeof full, "%s", url);
-              if (!installer_start_url(full, NULL, NULL)) alog("Install: busy, not started");
+              if (!installer_enqueue_url(full, NULL, NULL)) alog("Install: the queue is full, not started");
             }
             draw_pending = true;
             break;
@@ -1156,11 +1010,6 @@ int main(int argc, char **argv) {
           case UI_INST_NO: installer_confirm(false); break;
           case UI_INST_CANCEL: installer_cancel(); break;
           case UI_INST_DISMISS: installer_dismiss(); refresh_sd_free(); break;
-          case UI_PAIR_YES:
-          case UI_PAIR_NO:
-            alog(act == UI_PAIR_YES ? "Pairing approved" : "Pairing refused");
-            (void)ndp_server_pair2_decide(&g_srv, act == UI_PAIR_YES);
-            break;
           case UI_UPDATE: {
             upd_status us;
             updater_get(&us);
@@ -1205,7 +1054,7 @@ int main(int argc, char **argv) {
           if (!strncmp(code, "http://", 7) || !strncmp(code, "https://", 8)) {
             g_qr_bad = false;
             alog("QR code read: %.80s", code);
-            if (!installer_start_url(code, NULL, NULL)) alog("Install: busy, not started");
+            if (!installer_enqueue_url(code, NULL, NULL)) alog("Install: the queue is full, not started");
             /* done with the camera: back to the Installer menu, it is not switched on again by itself (scan again from there) */
             g_qr_wanted = false;
             ui_show_installer_menu();
@@ -1282,6 +1131,7 @@ quit:
   tr_shutdown();
   titles_shutdown();
   src_shutdown();
+  aurora_shutdown();
   installer_shutdown();
   updater_shutdown();
 #endif
