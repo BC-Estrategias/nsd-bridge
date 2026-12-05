@@ -263,6 +263,7 @@ static void run_job(void *arg) {
       g_st.file_index = (unsigned)slot;
       LightLock_Unlock(&g_lock);
       publish(AUR_DOWNLOADING, "");
+      ensure_parent(slot); /* the .tmp file below lands in the same (possibly not-yet-created) folder as dest */
       memset(&t, 0, sizeof t);
       t.expected = g_rel.files[slot].size;
       t.io = malloc(IO_SIZE);
@@ -279,7 +280,6 @@ static void run_job(void *arg) {
       }
       if (cancelled()) { remove(tmp); all_ok = false; break; }
       publish(AUR_INSTALLING, "");
-      ensure_parent(slot);
       remove(dest);
       if (rename(tmp, dest) != 0) { remove(tmp); publish(AUR_ERROR, "cannot write to the SD card"); all_ok = false; break; }
     }
