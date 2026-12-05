@@ -58,6 +58,12 @@ if [ "${1:-}" = "--3ds" ]; then
   else
     echo "(skipping update_manifest_test: no host Jansson)"
   fi
+  # the AuroraOS release-parser logic is pure C; it needs a host Jansson (e.g. brew/apt libjansson-dev) to run
+  if cc -I agent/3ds/source agent/3ds/tests/aurora_manifest_test.c agent/3ds/source/aurora_manifest.c -ljansson -o build/aurora_manifest_test 2>/dev/null; then
+    ./build/aurora_manifest_test
+  else
+    echo "(skipping aurora_manifest_test: no host Jansson)"
+  fi
 fi
 
 echo "==> all checks passed"
