@@ -21,7 +21,7 @@ typedef struct {
 
 /* `launch_path` is argv[0] (used to replace the .3dsx when the app was started from the Homebrew Launcher). */
 void updater_init(const char *launch_path);
-void updater_check(void);     /* looks for a newer release (no-op while busy) */
+bool updater_check(void);     /* looks for a newer release; false if refused (busy, including another feature's) */
 void updater_download(void);  /* downloads, verifies and installs the release found by the last check */
 void updater_get(upd_status *out);
 bool updater_busy(void);

@@ -28,7 +28,8 @@ typedef struct {
   char host[64];          /* URL: the domain to show the owner */
   cia_info info;
   int has_info;
-  int replaces;           /* the title is already installed: it is removed first, then installed again */
+  int replaces;           /* the title is already installed */
+  int must_delete;        /* `replaces`, and AM would refuse the install without removing it first (same or older version) */
   int hash_expected;      /* a SHA-256 came with the request and will be checked */
   uint64_t done, total;   /* bytes so far / expected (0 = unknown) */
   unsigned bps;
@@ -50,15 +51,18 @@ typedef struct {
 
 void installer_init(void);
 void installer_shutdown(void);
-bool installer_busy(void);          /* probing, waiting for confirmation, or installing */
+bool installer_busy(void);          /* probing, waiting for confirmation, or installing (the active job only) */
 void installer_get(ins_status *out);
 
-/* Both return false if another install (or an update) is in progress. `sha256` may be NULL. */
-bool installer_start_file(const char *sd_path, const uint8_t *sha256, const uint8_t *seed);  /* e.g. "sdmc:/cias/game.cia"; sha256 may be NULL */
-bool installer_start_url(const char *url, const uint8_t *sha256, const uint8_t *seed);
+/* Starts the job immediately if the installer (and the updater) are idle; otherwise queues it -- it
+ * starts on its own once every job ahead of it is confirmed/installed and dismissed. Only false when
+ * nothing could be queued either (not initialised, or the queue is full). `sha256`/`seed` may be NULL. */
+bool installer_enqueue_file(const char *sd_path, const uint8_t *sha256, const uint8_t *seed);  /* e.g. "sdmc:/cias/game.cia" */
+bool installer_enqueue_url(const char *url, const uint8_t *sha256, const uint8_t *seed);
+int installer_queue_count(void);    /* jobs waiting behind the active one */
 void installer_confirm(bool yes);   /* answer to INS_CONFIRM */
-void installer_cancel(void);        /* stop an install in progress */
-void installer_dismiss(void);       /* leave INS_DONE / INS_ERROR: back to INS_IDLE */
+void installer_cancel(void);        /* stop the active install */
+void installer_dismiss(void);       /* leave INS_DONE / INS_ERROR: back to INS_IDLE (starts the next queued job, if any) */
 void installer_import_seeds(char *msg, size_t cap);
 void installer_pending(unsigned *count, uint64_t *bytes);  /* partial downloads kept on the card (for resuming) */
 void installer_pending_clear(void);                       /* delete them all */  /* register the .dat files of /fbi/seed; msg gets "N registered, M failed" */

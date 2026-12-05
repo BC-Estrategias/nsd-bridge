@@ -185,7 +185,16 @@ void uii_recv_draw(const ui_model *m) {
 }
 
 /* ---------------------------------------------------------------------------------------------- install flow */
-bool uii_flow_active(const ui_model *m) { return m->ins.state != INS_IDLE; }
+static bool g_show_flow; /* INS_INSTALLING only: the status chip (ui.c) was tapped to see this screen again */
+
+bool uii_flow_active(const ui_model *m) {
+  if (m->ins.state == INS_IDLE) return false;
+  if (m->ins.state == INS_INSTALLING) return g_show_flow;
+  g_show_flow = false; /* every other active state (PROBING/CONFIRM/DONE/ERROR) starts the next INSTALLING fresh */
+  return true;
+}
+void uii_flow_show(void) { g_show_flow = true; }
+void uii_flow_hide(void) { g_show_flow = false; }
 
 static const char *err_text(const ins_status *s) {
   static char buf[96];
@@ -225,6 +234,7 @@ ui_action uii_flow_handle(u32 down, const touchPosition *touch, const ui_model *
   } else if (st == INS_INSTALLING) {
     if (down & KEY_B) { *redraw = true; return UI_INST_CANCEL; }
     if (tap && touch->py >= 160 && touch->py < 210) { *redraw = true; return UI_INST_CANCEL; }
+    if ((down & KEY_START) || (tap && touch->py >= 20 && touch->py < 40)) { uii_flow_hide(); *redraw = true; return UI_NONE; }
   } else if ((down & (KEY_A | KEY_B)) || (tap && touch->py >= 160 && touch->py < 210)) {
     *redraw = true;
     return UI_INST_DISMISS;
@@ -274,8 +284,11 @@ void uii_flow_draw(const ui_model *m) {
       ui_text(12, y, 0.42f, COL_RED, 0, "%s", UI_T("Made for New 3DS; this console is not one.", "Feito para o New 3DS; este console não é."));
       y += 16;
     }
-    if (s->replaces && s->state == INS_CONFIRM) {
+    if (s->must_delete && s->state == INS_CONFIRM) {
       ui_text(12, y, 0.42f, COL_YELLOW, 0, "%s", UI_T("Replaces the installed copy (removed first).", "Substitui a cópia instalada (removida antes)."));
+      y += 16;
+    } else if (s->replaces && s->state == INS_CONFIRM) {
+      ui_text(12, y, 0.42f, COL_DIM, 0, "%s", UI_T("Updates the installed copy.", "Atualiza a cópia instalada."));
       y += 16;
     }
     if (s->state == INS_CONFIRM) {
@@ -298,6 +311,7 @@ void uii_flow_draw(const ui_model *m) {
     if (frac > 1.0f) frac = 1.0f;
     if (s->phase == 1) ui_text(200, 132, 0.45f, COL_CYAN, UI_CENTER, "%s (%d %s)", UI_T("Downloading", "Baixando"), s->conns, UI_T("connections", "conexões"));
     else if (s->phase == 2) ui_text(200, 132, 0.45f, COL_CYAN, UI_CENTER, "%s", UI_T("Installing from the card", "Instalando a partir do cartão"));
+    if (installer_queue_count() > 0) ui_text(392, 23, 0.4f, COL_YELLOW, UI_RIGHT, "%s %d", UI_T("Queued:", "Na fila:"), installer_queue_count());
     ui_rect(30, 150, 340, 14, COL_BAR);
     ui_rect(30, 150, 340.0f * frac, 14, COL_GREEN);
     snprintf(line, sizeof line, "%u%%   %.1f / %.1f MiB   %.2f MiB/s", (unsigned)(frac * 100.0f), (double)s->done / 1048576.0, (double)s->total / 1048576.0, (double)s->bps / 1048576.0);
@@ -332,7 +346,7 @@ void uii_flow_draw(const ui_model *m) {
 
   ui_scene_bottom(COL_BOT_BG);
   ui_bottom_chrome(UI_T("Installer", "Instalador"), s->state == INS_CONFIRM ? UI_T("Install this title?", "Instalar este título?") : s->state == INS_INSTALLING ? (s->phase == 1 ? UI_T("Downloading", "Baixando") : UI_T("Installing", "Instalando")) : s->state == INS_PROBING ? UI_T("Checking", "Verificando") : s->state == INS_DONE ? UI_T("Done", "Concluído") : UI_T("Failed", "Falhou"),
-                   s->state == INS_CONFIRM ? UI_T("A: Install   B: Cancel", "A: Instalar   B: Cancelar") : s->state == INS_INSTALLING || s->state == INS_PROBING ? UI_T("B: Cancel", "B: Cancelar") : UI_T("A / B: OK", "A / B: OK"));
+                   s->state == INS_CONFIRM ? UI_T("A: Install   B: Cancel", "A: Instalar   B: Cancelar") : s->state == INS_INSTALLING ? UI_T("B: Cancel   START: Background", "B: Cancelar   START: 2º plano") : s->state == INS_PROBING ? UI_T("B: Cancel", "B: Cancelar") : UI_T("A / B: OK", "A / B: OK"));
   if (s->state == INS_CONFIRM) {
     button(10, 145, UI_RGB(0x4c, 0xaf, 0x50), UI_T("A: Install", "A: Instalar"));
     button(165, 145, UI_RGB(0xe5, 0x39, 0x35), UI_T("B: Cancel", "B: Cancelar"));

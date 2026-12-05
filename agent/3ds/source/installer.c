@@ -21,6 +21,7 @@
 #include "updater.h"
 #include "translations.h"
 #include "aurora.h"
+#include "sources.h"
 
 #define OWN_TITLE 0x000400000BD00100ull /* this app: it updates itself through the Updates menu, not through here */
 #define IO_SIZE (128u * 1024u)
@@ -151,7 +152,7 @@ int installer_queue_count(void) {
 static void queue_advance(void) {
   queued_install q;
   bool idle;
-  if (g_queue_count == 0 || installer_busy() || updater_busy() || tr_busy() || aurora_busy()) return;
+  if (g_queue_count == 0 || installer_busy() || updater_busy() || tr_busy() || aurora_busy() || src_busy()) return;
   LightLock_Lock(&g_lock);
   idle = g_st.state == INS_IDLE;
   LightLock_Unlock(&g_lock);
@@ -1305,7 +1306,7 @@ static bool begin(const char *src, bool is_url, const uint8_t *sha256, const uin
   const char *h;
   size_t i;
   s32 prio = 0x30;
-  if (!g_init || installer_busy() || updater_busy() || tr_busy() || aurora_busy()) return false;
+  if (!g_init || installer_busy() || updater_busy() || tr_busy() || aurora_busy() || src_busy()) return false;
   if (g_worker) { threadJoin(g_worker, UINT64_MAX); threadFree(g_worker); g_worker = NULL; }
   snprintf(g_src, sizeof g_src, "%s", src);
   g_is_url = is_url;
@@ -1341,7 +1342,7 @@ static bool begin(const char *src, bool is_url, const uint8_t *sha256, const uin
  * update) is already active -- queue_advance() (see installer_get()) starts it once its turn comes. */
 static bool enqueue(const char *src, bool is_url, const uint8_t *sha256, const uint8_t *seed) {
   if (!g_init) return false;
-  if (!installer_busy() && !updater_busy() && !tr_busy() && !aurora_busy()) return begin(src, is_url, sha256, seed);
+  if (!installer_busy() && !updater_busy() && !tr_busy() && !aurora_busy() && !src_busy()) return begin(src, is_url, sha256, seed);
   return queue_push(src, is_url, sha256, seed);
 }
 bool installer_enqueue_file(const char *sd_path, const uint8_t *sha256, const uint8_t *seed) { return enqueue(sd_path, false, sha256, seed); }

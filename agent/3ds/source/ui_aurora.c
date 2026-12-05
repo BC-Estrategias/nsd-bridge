@@ -16,7 +16,7 @@ void uiaur_open(void) {
 
 static bool tap_in(const touchPosition *t, int x0, int y0, int x1, int y1) { return t->px >= x0 && t->px < x1 && t->py >= y0 && t->py < y1; }
 
-static bool busy_state(aur_state st) { return st == AUR_IDLE || st == AUR_CHECKING || st == AUR_DOWNLOADING || st == AUR_VERIFYING || st == AUR_INSTALLING; }
+static bool busy_state(aur_state st) { return st == AUR_CHECKING || st == AUR_DOWNLOADING || st == AUR_VERIFYING || st == AUR_INSTALLING; }
 
 /* ------------------------------------------------------------------------------------------------ input */
 ui_action uiaur_handle(u32 down, u32 held, const touchPosition *touch, bool *redraw, bool *leave) {
@@ -31,11 +31,18 @@ ui_action uiaur_handle(u32 down, u32 held, const touchPosition *touch, bool *red
     else if ((down & KEY_TOUCH) && tap_in(touch, 10, 145, 155, 195)) { aurora_install(); *redraw = true; }
     return UI_NONE;
   }
+  if (s.state == AUR_IDLE) {
+    /* nothing checked yet, or the last check failed/was refused/was cancelled: never a dead end --
+     * B always leaves, Y (or the left button) always retries, mirroring Translations' Y:Refresh. */
+    if ((down & KEY_B) || ((down & KEY_TOUCH) && tap_in(touch, 165, 145, 310, 195))) { *leave = true; *redraw = true; }
+    else if ((down & KEY_Y) || ((down & KEY_TOUCH) && tap_in(touch, 10, 145, 155, 195))) { aurora_check(); *redraw = true; }
+    return UI_NONE;
+  }
   if (s.state == AUR_DONE || s.state == AUR_ERROR) {
     if ((down & (KEY_A | KEY_B)) || ((down & KEY_TOUCH) && tap_in(touch, 0, 160, 320, 240))) { aurora_dismiss(); *redraw = true; }
     return UI_NONE;
   }
-  /* busy: AUR_IDLE, AUR_CHECKING, AUR_DOWNLOADING, AUR_VERIFYING, AUR_INSTALLING */
+  /* busy: AUR_CHECKING, AUR_DOWNLOADING, AUR_VERIFYING, AUR_INSTALLING */
   if (busy_state(s.state) && ((down & KEY_B) || ((down & KEY_TOUCH) && tap_in(touch, 88, 160, 233, 210)))) { aurora_cancel(); *redraw = true; }
   *redraw = true;
   return UI_NONE;
@@ -58,7 +65,7 @@ static void draw_panel(const aur_status *s) {
   float y = 36;
   ui_text(12, y, 0.55f, COL_WHITE, 0, "AuroraOS");
   y += 22;
-  ui_text(12, y, 0.42f, COL_WHITE, 0, "%s", s->latest_tag[0] ? s->latest_tag : UI_T("(checking...)", "(verificando...)"));
+  ui_text(12, y, 0.42f, COL_WHITE, 0, "%s", s->latest_tag[0] ? s->latest_tag : s->state == AUR_IDLE ? UI_T("(not checked)", "(não verificado)") : UI_T("(checking...)", "(verificando...)"));
   y += 18;
   ui_text(12, y, 0.42f, COL_WHITE, 0, "Team AuroraOS");
   y += 20;
@@ -94,7 +101,14 @@ void uiaur_draw(const ui_model *m) {
     button(88, 160, UI_RGB(0x42, 0x7a, 0xb8), "OK");
     return;
   }
-  /* busy: AUR_IDLE, AUR_CHECKING, AUR_DOWNLOADING, AUR_VERIFYING, AUR_INSTALLING */
+  if (s.state == AUR_IDLE) {
+    /* nothing checked yet, or the last check failed/was refused/was cancelled -- never a dead end */
+    ui_bottom_chrome("AuroraOS", UI_T("Not checked yet", "Ainda não verificado"), UI_T("Y: Check   B: Back", "Y: Verificar   B: Voltar"));
+    button(10, 145, UI_RGB(0x42, 0x7a, 0xb8), UI_T("Y: Check", "Y: Verificar"));
+    button(165, 145, UI_RGB(0x42, 0x7a, 0xb8), UI_T("B: Back", "B: Voltar"));
+    return;
+  }
+  /* busy: AUR_CHECKING, AUR_DOWNLOADING, AUR_VERIFYING, AUR_INSTALLING */
   {
     const char *phase = s.state == AUR_DOWNLOADING ? UI_T("Downloading", "Baixando") :
                          s.state == AUR_VERIFYING ? UI_T("Verifying", "Verificando") :

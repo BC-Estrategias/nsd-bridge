@@ -24,6 +24,7 @@
 #include "installer.h"
 #include "updater.h"
 #include "aurora.h"
+#include "sources.h"
 
 #define CACHE_DIR "sdmc:/3ds/nintendo-dev-agent/cache"
 #define MAX_PACKS 512
@@ -1871,9 +1872,13 @@ done:
   __atomic_store_n(&g_busy, false, __ATOMIC_RELEASE);
 }
 
+/* Checked by the 3 entry points below before start(), so a refusal because another feature is
+ * running gets a message that says so, instead of start()'s generic thread-creation failure text. */
+static bool other_feature_busy(void) { return installer_busy() || updater_busy() || aurora_busy() || src_busy(); }
+
 static bool start(int job) {
   s32 prio = 0x30;
-  if (!g_init || !g_cfg || __atomic_load_n(&g_busy, __ATOMIC_ACQUIRE) || installer_busy() || updater_busy() || aurora_busy()) return false;
+  if (!g_init || !g_cfg || __atomic_load_n(&g_busy, __ATOMIC_ACQUIRE) || other_feature_busy()) return false;
   if (g_worker) { threadJoin(g_worker, UINT64_MAX); threadFree(g_worker); g_worker = NULL; }
   g_job = job;
   __atomic_store_n(&g_cancel, false, __ATOMIC_RELEASE);
@@ -1952,9 +1957,10 @@ void tr_list(bool force) {
   if (!force && load_cache()) {
     tr_refresh_marks();
     set_state(TRS_READY);
-    start(J_CHECK);
+    start(J_CHECK); /* best-effort background refresh; silently skipped if another feature is busy */
     return;
   }
+  if (other_feature_busy()) { fail(TRE_IO, "another download or install is running"); return; }
   LightLock_Lock(&g_lock);
   g_st.list_requests = 0;
   g_st.error = TRE_NONE;
@@ -1967,6 +1973,7 @@ void tr_list(bool force) {
 
 void tr_prepare(int idx, bool uninstall) {
   if (!g_init || tr_busy() || idx < 0 || idx >= g_np) return;
+  if (other_feature_busy()) { fail(TRE_IO, "another download or install is running"); return; }
   g_prep_pack = idx;
   g_prep_uninstall = uninstall;
   LightLock_Lock(&g_lock);
@@ -1984,6 +1991,7 @@ void tr_confirm(bool yes) {
   tr_get(&s);
   if (s.state != TRS_CONFIRM) return;
   if (!yes) { set_state(TRS_READY); return; }
+  if (other_feature_busy()) { fail(TRE_IO, "another download or install is running"); return; }
   g_confirmed = true;
   if (!start(J_RUN)) fail(TRE_IO, "thread");
 }

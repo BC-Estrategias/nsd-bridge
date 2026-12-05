@@ -18,6 +18,7 @@
 #include "installer.h"
 #include "translations.h"
 #include "aurora.h"
+#include "sources.h"
 
 #define PART_FILE "sdmc:/3ds/nintendo-dev-agent/config/update.part"
 #define PART_PATH_ASCII "/3ds/nintendo-dev-agent/config/update.part"
@@ -314,15 +315,16 @@ done:
   __atomic_store_n(&g_busy, false, __ATOMIC_RELEASE);
 }
 
-static void start(bool download) {
+static bool start(bool download) {
   s32 prio = 0x30;
   int net_prio;
-  if (!g_init || updater_busy() || installer_busy() || tr_busy() || aurora_busy()) return;
+  if (!g_init || updater_busy()) return false;
+  if (installer_busy() || tr_busy() || aurora_busy() || src_busy()) return false;
   if (g_worker) { threadJoin(g_worker, UINT64_MAX); threadFree(g_worker); g_worker = NULL; }
   if (download) {
     upd_status s;
     updater_get(&s);
-    if (s.state != UPD_AVAILABLE) return;
+    if (s.state != UPD_AVAILABLE) return false;
   }
   g_download = download;
   __atomic_store_n(&g_cancel, false, __ATOMIC_RELEASE);
@@ -331,10 +333,11 @@ static void start(bool download) {
   svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
   net_prio = prio > 0x18 ? prio - 1 : prio;
   g_worker = threadCreate(run_job, NULL, 96 * 1024, net_prio, 0, false);
-  if (!g_worker) { __atomic_store_n(&g_busy, false, __ATOMIC_RELEASE); publish(UPD_ERROR, "cannot start the update"); }
+  if (!g_worker) { __atomic_store_n(&g_busy, false, __ATOMIC_RELEASE); publish(UPD_ERROR, "cannot start the update"); return false; }
+  return true;
 }
 
-void updater_check(void) { start(false); }
+bool updater_check(void) { return start(false); }
 void updater_download(void) { start(true); }
 
 void updater_init(const char *path) {

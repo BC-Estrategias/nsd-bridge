@@ -1040,8 +1040,9 @@ int main(int argc, char **argv) {
       else if (!listen_since) listen_since = now;
       if (!auto_checked && g_listening && now - listen_since >= 4000) {
         struct stat nb;
-        auto_checked = true;
-        if (stat(CONFIG_DIR "/no-update-check", &nb) != 0) updater_check();
+        if (stat(CONFIG_DIR "/no-update-check", &nb) == 0) auto_checked = true; /* config says never check */
+        else if (updater_check()) auto_checked = true;
+        else listen_since = now; /* refused (another feature busy): retry in ~4s instead of giving up for the session */
       }
       updater_get(&us);
       if (us.revision != last_rev) { last_rev = us.revision; changed = true; }

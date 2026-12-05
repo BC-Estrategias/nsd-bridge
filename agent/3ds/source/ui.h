@@ -9,7 +9,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "ndp/ndp_auth.h"
 #include "installer.h"
 #include "updater.h"
 
@@ -18,10 +17,7 @@ typedef enum {
   UI_NONE = 0,
   UI_FOLDERS,   /* open the folder editor */
   UI_MODE,      /* READ_ONLY <-> DEVELOPMENT */
-  UI_PAIR,      /* open/close the pairing window */
   UI_WEB,       /* web page on/off */
-  UI_FORGET,    /* arm / confirm "forget all pairings" */
-  UI_UNPAIR_ONE, /* forget one paired computer: its index is ui_arg() */
   UI_INST_SD,       /* install the CIA at ui_arg_str() */
   UI_INST_TYPE_URL, /* ask for a URL with the system keyboard */
   UI_INST_RECV_ON,  /* the "receive from the browser" screen opened: INSTALL_URL requests are taken */
@@ -42,9 +38,7 @@ typedef enum {
   UI_SRC_RECV_OFF,  /* the Sources screen closed */
   UI_SRC_INSTALL,   /* a .cia was chosen in Sources: hand ui_arg_str() (its URL) to the installer; no copy is kept */
   UI_UPDATE,    /* check for / install an update */
-  UI_EXIT,
-  UI_PAIR_YES,  /* answer to a pairing request */
-  UI_PAIR_NO
+  UI_EXIT
 } ui_action;
 
 /* A snapshot of the app state, rebuilt by main.c before each draw. */
@@ -55,22 +49,13 @@ typedef struct {
   const char *err;
   char ip[16];
   unsigned port, web_port;
-  bool web_on, web_up, web_open;
+  bool web_on, web_up;
   const char *web_peer;  /* "" when no browser is connected */
   const char *bridge_peer;
   bool read_only;
   const char *mode_name;
   int open_folders, writable_folders;
   bool whole_sd;
-  bool auth_required;
-  int paired_n;
-  char paired_label[NDP_MAX_KEYS][NDP_LABEL_MAX + 1];
-  int pairing;           /* 0 none, 1 window open (code), 2 a request is waiting for A/B */
-  unsigned sas;
-  const char *p2_peer, *p2_label, *p2_replaces;
-  char code[NDP_CODE_TEXT];
-  unsigned left_s;
-  bool forget_armed, keys_warn;
   char sd_free[24];      /* "13.7 GiB" or "" */
   unsigned long uptime_s, requests;
   bool is_new3ds, recv_open, charging, adapter;   /* charging now; the charger is plugged in */
@@ -96,7 +81,6 @@ void ui_exit(void);
 void ui_show_installer_menu(void);
 const char *ui_arg_str(void);  /* the text that goes with UI_INST_SD */
 void ui_set_arg_str(const char *s);
-int ui_arg(void);  /* the index that goes with the last UI_UNPAIR_ONE */
 void uitr_set_message(const char *m);  /* the note shown on the Translations screen when no link is set (ui_trans.c) */
 bool ui_pt(void);  /* true when the console is set to Portuguese: all strings pick pt-BR */
 #define UI_T(en, pt) (ui_pt() ? (pt) : (en))
