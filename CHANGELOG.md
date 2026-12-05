@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.3.0 — AuroraOS: one-press install/update straight from Team AuroraOS's own releases
+- **A new "AuroraOS" row in the Installer menu** fetches [AuroraOS](https://github.com/TeamAuroraOS/AuroraOS) — a
+  community custom "OS" for 3DS/New 3DS — directly from its own GitHub releases, no separate catalog or Nextcloud
+  mirror needed. The screen shows the project name, the newest version found, and a status line: **Não instalado** /
+  **Instalado** / **Atualizar**.
+- A installs or updates, B cancels or leaves. Every downloaded file is checked against the SHA-256 GitHub publishes
+  for that release asset before it's used, with per-file and overall progress like the rest of the app's install
+  flows. Once installed, the screen tells you how to start it: **Start + Power** at boot.
+- **Fixed: Sources (added in 2.2.0) wasn't covered by the mutual-exclusion guard** between the app's download/install
+  features — it's now included alongside Installer, Updates, Translations and AuroraOS, so only one of the five can
+  run at a time, as intended since 2.2.0.
+
 ## 2.2.0 — Sources: browse and download from your own Nextcloud, a .cia installs straight away
 - **A new screen, Sources, browses any folder on a Nextcloud/ownCloud share you point it at** and downloads what you choose to a
   folder already opened for writing — unlike Translations/Mods there is no catalog to follow, it is a plain file browser. The
