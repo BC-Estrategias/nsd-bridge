@@ -29,10 +29,15 @@ void uii_sd_open(void);                                   /* start the SD browse
 ui_action uii_sd_handle(u32 down, u32 held, const touchPosition *touch, bool *redraw, bool *leave);
 void uii_sd_draw(void);
 void uii_recv_draw(const ui_model *m);                    /* "waiting for a URL" (bottom screen) */
-/* The install flow (probe / confirm / progress / result) takes over both screens while ins.state != INS_IDLE. */
+/* The install flow (probe / confirm / progress / result) takes over both screens for every state
+ * except INS_INSTALLING, where it is only shown again after uii_flow_show() (the rest of the app is
+ * free to navigate while a confirmed job downloads/installs in the background; see draw_install_chip()
+ * in ui.c for the persistent status note shown elsewhere meanwhile). */
 bool uii_flow_active(const ui_model *m);
 ui_action uii_flow_handle(u32 down, const touchPosition *touch, const ui_model *m, bool *redraw);
 void uii_flow_draw(const ui_model *m);
+void uii_flow_show(void);  /* re-open the full screen while INS_INSTALLING (tapping the status chip) */
+void uii_flow_hide(void);  /* back to the background (title-bar tap or START, while re-opened) */
 
 /* ---- titles screens (ui_titles.c) ---- */
 void uit_open(void);
@@ -46,6 +51,11 @@ bool uitr_flow_active(void);
 ui_action uitr_handle(u32 down, u32 held, const touchPosition *touch, bool *redraw, bool *leave);
 void uitr_draw(const ui_model *m);   /* draws both screens */
 void uitr_set_message(const char *m);
+
+/* ---- AuroraOS screen (ui_aurora.c) ---- */
+void uiaur_open(void);
+void uiaur_draw(const ui_model *m);
+ui_action uiaur_handle(u32 down, u32 held, const touchPosition *touch, bool *redraw, bool *leave);
 
 /* ---- Sources screen (ui_sources.c) ---- */
 void uisrc_open_manage(void); /* Settings: just the link */
