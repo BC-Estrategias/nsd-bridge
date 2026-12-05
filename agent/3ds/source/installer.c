@@ -19,6 +19,8 @@
 #include "ndp/ndp_sha256.h"
 #include "dlmap.h"
 #include "updater.h"
+#include "translations.h"
+#include "aurora.h"
 
 #define OWN_TITLE 0x000400000BD00100ull /* this app: it updates itself through the Updates menu, not through here */
 #define IO_SIZE (128u * 1024u)
@@ -67,19 +69,94 @@ static void progress(uint64_t done, uint64_t total, unsigned bps, unsigned eta) 
   LightLock_Unlock(&g_lock);
 }
 
+static void dl_sweep(bool all);
+static void recovery_check(void);
+static void queue_advance(void);
+static bool begin(const char *src, bool is_url, const uint8_t *sha256, const uint8_t *seed);
+
 void installer_get(ins_status *out) {
   if (!g_init) { memset(out, 0, sizeof *out); return; }
+  queue_advance();
   LightLock_Lock(&g_lock);
   *out = g_st;
   LightLock_Unlock(&g_lock);
 }
 bool installer_busy(void) { return __atomic_load_n(&g_busy, __ATOMIC_ACQUIRE); }
-static void dl_sweep(bool all);
 void installer_init(void) {
   if (g_init) return;
   LightLock_Init(&g_lock);
   g_init = true;
   dl_sweep(false); /* partial downloads older than a week are not coming back */
+  recovery_check();
+}
+
+/* ---------------------------------------------------------------------------------------------- the queue */
+/* Jobs behind the active one: just enough to start them later, not a copy of ins_status (which only
+ * ever describes the one job actually running). Advanced from installer_get(), already polled once a
+ * frame by the UI, so a job starts on its own as soon as the active one is confirmed/declined or its
+ * result is dismissed -- no extra wiring needed in main.c's loop. */
+#define INSTALL_QUEUE_MAX 6
+typedef struct {
+  char src[1100];
+  bool is_url, have_sha, have_seed;
+  uint8_t sha[32], seed[16];
+} queued_install;
+static queued_install g_queue[INSTALL_QUEUE_MAX];
+static int g_queue_head, g_queue_count;
+
+static bool queue_push(const char *src, bool is_url, const uint8_t *sha256, const uint8_t *seed) {
+  bool ok;
+  int idx, n;
+  LightLock_Lock(&g_lock);
+  ok = g_queue_count < INSTALL_QUEUE_MAX;
+  if (ok) {
+    idx = (g_queue_head + g_queue_count) % INSTALL_QUEUE_MAX;
+    snprintf(g_queue[idx].src, sizeof g_queue[idx].src, "%s", src);
+    g_queue[idx].is_url = is_url;
+    g_queue[idx].have_sha = sha256 != NULL;
+    if (sha256) memcpy(g_queue[idx].sha, sha256, 32);
+    g_queue[idx].have_seed = seed != NULL;
+    if (seed) memcpy(g_queue[idx].seed, seed, 16);
+    g_queue_count++;
+  }
+  n = g_queue_count;
+  LightLock_Unlock(&g_lock);
+  alog(ok ? "Install: queued (%d waiting)" : "Install: queue full, dropped a request", n);
+  return ok;
+}
+static bool queue_pop(queued_install *out) {
+  bool ok;
+  LightLock_Lock(&g_lock);
+  ok = g_queue_count > 0;
+  if (ok) {
+    *out = g_queue[g_queue_head];
+    g_queue_head = (g_queue_head + 1) % INSTALL_QUEUE_MAX;
+    g_queue_count--;
+  }
+  LightLock_Unlock(&g_lock);
+  return ok;
+}
+int installer_queue_count(void) {
+  int n;
+  LightLock_Lock(&g_lock);
+  n = g_queue_count;
+  LightLock_Unlock(&g_lock);
+  return n;
+}
+/* Starts the next queued job once the active one is genuinely out of the way: INS_IDLE (reached by
+ * installer_dismiss() after DONE/ERROR, or directly when a confirm is declined/cancelled) AND the
+ * worker thread has actually exited (installer_busy()) -- state can briefly read IDLE a few lines
+ * before the thread running it finishes, and starting a new job while the old one is still being
+ * joined by begin() would just make begin() refuse and lose the queued item. */
+static void queue_advance(void) {
+  queued_install q;
+  bool idle;
+  if (g_queue_count == 0 || installer_busy() || updater_busy() || tr_busy() || aurora_busy()) return;
+  LightLock_Lock(&g_lock);
+  idle = g_st.state == INS_IDLE;
+  LightLock_Unlock(&g_lock);
+  if (!idle || !queue_pop(&q)) return;
+  begin(q.src, q.is_url, q.have_sha ? q.sha : NULL, q.have_seed ? q.seed : NULL);
 }
 
 /* ------------------------------------------------------------------------------------------------ the sink: AM */
@@ -120,6 +197,43 @@ static uint64_t g_am_ms, g_start_ms; /* time spent inside AM writes / since the 
 static void sink_release(sink *k);
 static int seed_register(u64 title_id); /* defined below, with the other network code */
 static int seed_preflight(u64 title_id);
+
+/* The window around AM_DeleteTitle()/AM_DeleteTicket() (see sink_open()) is the one place this
+ * installer is destructive before it knows the new CIA is good: once the delete has run, the title is
+ * gone no matter what happens next (write failure, hash mismatch, cancel, power loss). A marker on the
+ * card makes an interruption there visible instead of silent -- it is not an automatic rollback (that
+ * would need the original CIA kept around, which this does not do), just an honest warning on the next
+ * launch. Cleared by any later successful install of the same title, not only by the attempt that
+ * wrote it. */
+#define RECOVERY_DIR "sdmc:/3ds/nintendo-dev-agent/recovery"
+static void recovery_mark(u64 title_id) {
+  char path[128];
+  FILE *f;
+  mkdir("sdmc:/3ds", 0777);
+  mkdir("sdmc:/3ds/nintendo-dev-agent", 0777);
+  mkdir(RECOVERY_DIR, 0777);
+  snprintf(path, sizeof path, RECOVERY_DIR "/%016llX.txt", (unsigned long long)title_id);
+  f = fopen(path, "wb");
+  if (!f) { alog("Install: could not write the recovery marker for %016llX", (unsigned long long)title_id); return; }
+  fclose(f);
+}
+static void recovery_clear(u64 title_id) {
+  char path[128];
+  snprintf(path, sizeof path, RECOVERY_DIR "/%016llX.txt", (unsigned long long)title_id);
+  remove(path);
+}
+static void recovery_check(void) {
+  DIR *d = opendir(RECOVERY_DIR);
+  struct dirent *e;
+  if (!d) return;
+  while ((e = readdir(d)) != NULL) {
+    unsigned long long id = 0;
+    char tail[8];
+    if (sscanf(e->d_name, "%16llX.%7s", &id, tail) != 2 || strcasecmp(tail, "txt") != 0 || strlen(e->d_name) != 20) continue;
+    alog("Install: title %016llX may have been left uninstalled by an interrupted reinstall -- please reinstall it", id);
+  }
+  closedir(d);
+}
 
 static void writer_thread(void *arg) {
   sink *k = arg;
@@ -175,7 +289,7 @@ static void home_unlock(void) {
   g_home_locked = false;
 }
 
-static bool sink_open(sink *k, const cia_info *ci, int replaces) {
+static bool sink_open(sink *k, const cia_info *ci, int must_delete) {
   Result rc;
   int i;
   s32 prio = 0x30;
@@ -187,7 +301,11 @@ static bool sink_open(sink *k, const cia_info *ci, int replaces) {
     k->slot[i] = malloc(BLOCK);
     if (!k->slot[i]) { sink_release(k); k->res = 0xE0E01BF8u; alog("Install: no memory for the write buffers"); return false; }
   }
-  if (replaces) { /* the same way FBI reinstalls: the installed copy goes first, so the same or an older version can be installed */
+  if (must_delete) { /* only when AM would otherwise refuse the install (same or older version than what
+                       * is installed) -- the same way FBI reinstalls. An ordinary newer-version update
+                       * needs none of this: AM_StartCiaInstall replaces the title atomically on its own,
+                       * so the install either becomes the new version or leaves the old one untouched. */
+    recovery_mark(ci->title_id);
     AM_DeleteTitle(k->dest, ci->title_id);
     AM_DeleteTicket(ci->title_id);
     if (k->dest == MEDIATYPE_SD) AM_QueryAvailableExternalTitleDatabase(NULL);
@@ -306,6 +424,7 @@ static bool sink_finish(sink *k, const cia_info *ci) {
   }
   sink_release(k);
   if (R_FAILED(rc)) { fail(INS_E_AM, (uint32_t)rc); return false; }
+  recovery_clear(ci->title_id); /* harmless if sink_open() never had to delete anything for this title */
   if (k->dest == MEDIATYPE_SD) AM_QueryAvailableExternalTitleDatabase(NULL);
   /* applications and updates of the retail line may need a seed; DSiWare and system titles never do */
   if (ci->cls == CIA_CLASS_APP) {
@@ -463,7 +582,7 @@ static bool judge(const uint8_t *buf, size_t n, uint64_t known_total) {
   cia_info ci;
   AM_TitleInfo ti;
   u64 id;
-  int replaces;
+  int replaces, must_delete;
   int rc = cia_parse(buf, n, &ci);
   if (rc != 0) { fail(INS_E_NOT_CIA, 0); return false; }
   if (ci.cls == CIA_CLASS_FIRM) { fail(INS_E_FIRM, 0); return false; }
@@ -471,10 +590,15 @@ static bool judge(const uint8_t *buf, size_t n, uint64_t known_total) {
   if (known_total && known_total != ci.total_size) { fail(INS_E_SIZE, 0); return false; }
   if (!enough_space(&ci)) { fail(INS_E_SPACE, 0); return false; }
   id = ci.title_id;
+  memset(&ti, 0, sizeof ti);
   replaces = title_installed(ci.on_nand ? MEDIATYPE_NAND : MEDIATYPE_SD, id, &ti);
+  /* AM only refuses the install outright (needing the destructive delete-first below) when the new CIA's
+   * version is the same or older than what is already installed; an ordinary update (newer version)
+   * replaces the title atomically on its own. */
+  must_delete = replaces && ci.title_version <= ti.version;
   alog("Install: title %016llX v0x%04X %s %s, %llu bytes", (unsigned long long)ci.title_id, ci.title_version,
        ci.on_nand ? "NAND" : "SD", ci.cls == CIA_CLASS_SYSTEM ? "system" : ci.cls == CIA_CLASS_DSIWARE ? "DSiWare" : "app", (unsigned long long)ci.total_size);
-  alog("Install: installed already: %s", replaces ? "yes (it is removed first)" : "no");
+  alog("Install: installed already: %s", !replaces ? "no" : must_delete ? "yes (it is removed first)" : "yes (replaced directly, newer version)");
   g_pre_result = -1;
   g_st.seed_pre = -1;
   if (ci.cls == CIA_CLASS_APP && !ci.on_nand) {
@@ -487,6 +611,7 @@ static bool judge(const uint8_t *buf, size_t n, uint64_t known_total) {
   g_st.has_info = 1;
   g_st.total = ci.total_size;
   g_st.replaces = replaces;
+  g_st.must_delete = must_delete;
   g_st.hash_expected = g_have_expect;
   g_st.state = INS_CONFIRM;
   touch();
@@ -544,7 +669,7 @@ static size_t on_body(void *ptr, size_t a, size_t b, void *ud) {
     x->probe_len += take;
     return x->probe_len >= CIA_PROBE_BYTES ? 0 : n; /* enough: stop the transfer (a write error is the expected end) */
   }
-  if (!x->k->opened && !sink_open(x->k, x->ci, g_st.replaces)) { x->failed = true; return 0; }
+  if (!x->k->opened && !sink_open(x->k, x->ci, g_st.must_delete)) { x->failed = true; return 0; }
   if (!sink_write(x->k, ptr, n, x->ci->total_size)) { x->failed = true; return 0; }
   return n;
 }
@@ -1084,8 +1209,8 @@ static void install_from_file(const char *path) {
   f = buf ? fopen(path, "rb") : NULL;
   if (!f) { free(buf); fail(INS_E_READ, 0); return; }
   set_state(INS_INSTALLING);
-  alog("Install: starting from the SD card%s", st.replaces ? " (the installed copy is removed first)" : "");
-  if (!sink_open(&k, &st.info, st.replaces)) { fclose(f); free(buf); fail(INS_E_AM, k.res); return; }
+  alog("Install: starting from the SD card%s", st.must_delete ? " (the installed copy is removed first)" : st.replaces ? " (replaces the installed copy directly)" : "");
+  if (!sink_open(&k, &st.info, st.must_delete)) { fclose(f); free(buf); fail(INS_E_AM, k.res); return; }
   while ((n = fread(buf, 1, IO_SIZE, f)) > 0) {
     if (cancelled()) { sink_abort(&k); fclose(f); free(buf); fail(INS_E_CANCELLED, 0); return; }
     if (!sink_write(&k, buf, n, st.info.total_size)) { sink_abort(&k); fclose(f); free(buf); fail(INS_E_AM, k.res); return; }
@@ -1106,7 +1231,7 @@ static void install_from_url(void) {
   x.k = &k;
   x.ci = &st.info;
   set_state(INS_INSTALLING);
-  alog("Install: starting the download%s", st.replaces ? " (the installed copy is removed first)" : "");
+  alog("Install: starting the download%s", st.must_delete ? " (the installed copy is removed first)" : st.replaces ? " (replaces the installed copy directly)" : "");
   code = run_curl(g_src, &x, false);
   if (x.failed) { sink_abort(&k); fail(INS_E_AM, k.res); return; }
   if (code != CURLE_OK) {
@@ -1180,7 +1305,7 @@ static bool begin(const char *src, bool is_url, const uint8_t *sha256, const uin
   const char *h;
   size_t i;
   s32 prio = 0x30;
-  if (!g_init || installer_busy() || updater_busy()) return false;
+  if (!g_init || installer_busy() || updater_busy() || tr_busy() || aurora_busy()) return false;
   if (g_worker) { threadJoin(g_worker, UINT64_MAX); threadFree(g_worker); g_worker = NULL; }
   snprintf(g_src, sizeof g_src, "%s", src);
   g_is_url = is_url;
@@ -1212,8 +1337,15 @@ static bool begin(const char *src, bool is_url, const uint8_t *sha256, const uin
   return true;
 }
 
-bool installer_start_file(const char *sd_path, const uint8_t *sha256, const uint8_t *seed) { return begin(sd_path, false, sha256, seed); }
-bool installer_start_url(const char *url, const uint8_t *sha256, const uint8_t *seed) { return begin(url, true, sha256, seed); }
+/* Starts right away when idle (today's behaviour); queues instead of refusing when an install (or an
+ * update) is already active -- queue_advance() (see installer_get()) starts it once its turn comes. */
+static bool enqueue(const char *src, bool is_url, const uint8_t *sha256, const uint8_t *seed) {
+  if (!g_init) return false;
+  if (!installer_busy() && !updater_busy() && !tr_busy() && !aurora_busy()) return begin(src, is_url, sha256, seed);
+  return queue_push(src, is_url, sha256, seed);
+}
+bool installer_enqueue_file(const char *sd_path, const uint8_t *sha256, const uint8_t *seed) { return enqueue(sd_path, false, sha256, seed); }
+bool installer_enqueue_url(const char *url, const uint8_t *sha256, const uint8_t *seed) { return enqueue(url, true, sha256, seed); }
 
 void installer_confirm(bool yes) {
   ins_status st;

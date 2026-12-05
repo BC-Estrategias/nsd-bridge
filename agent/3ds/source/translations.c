@@ -21,6 +21,9 @@
 #include "nettune.h"
 #include "tzip.h"
 #include "ndp/ndp_defs.h"
+#include "installer.h"
+#include "updater.h"
+#include "aurora.h"
 
 #define CACHE_DIR "sdmc:/3ds/nintendo-dev-agent/cache"
 #define MAX_PACKS 512
@@ -1870,7 +1873,7 @@ done:
 
 static bool start(int job) {
   s32 prio = 0x30;
-  if (!g_init || !g_cfg || __atomic_load_n(&g_busy, __ATOMIC_ACQUIRE)) return false;
+  if (!g_init || !g_cfg || __atomic_load_n(&g_busy, __ATOMIC_ACQUIRE) || installer_busy() || updater_busy() || aurora_busy()) return false;
   if (g_worker) { threadJoin(g_worker, UINT64_MAX); threadFree(g_worker); g_worker = NULL; }
   g_job = job;
   __atomic_store_n(&g_cancel, false, __ATOMIC_RELEASE);
