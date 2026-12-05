@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.3.1 — Fixed: AuroraOS failed to install on a fresh SD card
+- **Fixed: installing AuroraOS for the first time failed with "cannot write to the SD card"** on any console that
+  never had an `/Aurora` or `/luma/payloads` folder yet. The destination folders were only created right before the
+  final install step, not before the download itself started writing into them.
+
 ## 2.3.0 — AuroraOS: one-press install/update straight from Team AuroraOS's own releases
 - **A new "AuroraOS" row in the Installer menu** fetches [AuroraOS](https://github.com/TeamAuroraOS/AuroraOS) — a
   community custom "OS" for 3DS/New 3DS — directly from its own GitHub releases, no separate catalog or Nextcloud
