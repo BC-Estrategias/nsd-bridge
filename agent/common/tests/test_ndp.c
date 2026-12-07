@@ -299,6 +299,49 @@ static void test_dialogues(void) {
   }
 }
 
+/* A caller that never sets cfg.auth (the state main.c was left in after the AuroraOS commit
+ * dropped its cfg.auth assignment) must not crash HELLO: ndp_agent_init has to default a NULL
+ * auth to "none" itself, rather than trust every caller to set it. */
+static void test_hello_survives_unset_auth(void) {
+  ndp_agent a;
+  ndp_agent_config cfg;
+  ndp_tlv_w w;
+  uint8_t req_payload[64], out[256];
+  uint8_t nonce[16] = {0};
+  ndp_header h;
+  const uint8_t *auth_val;
+  size_t auth_len;
+  ndp_header rh;
+
+  memset(&cfg, 0, sizeof cfg); /* cfg.auth left NULL, exactly like main.c's memset(&cfg, 0, ...) */
+  cfg.platform = "host";
+  cfg.agent_version = "0";
+  cfg.mode = NDP_MODE_READ_ONLY;
+  cfg.max_frame = 65536;
+  cfg.random_bytes = fixed_nonce;
+  ndp_agent_init(&a, &cfg);
+  CHECK(a.cfg.auth != NULL && strcmp(a.cfg.auth, "none") == 0, "a NULL cfg.auth must default to \"none\"");
+
+  ndp_tlv_w_init(&w, req_payload, sizeof req_payload);
+  ndp_tlv_put_u16(&w, NDP_TAG_PROTOCOL, NDP_PROTOCOL_VERSION);
+  ndp_tlv_put_u16(&w, NDP_TAG_PROTOCOL_MAX, NDP_PROTOCOL_VERSION);
+  ndp_tlv_put(&w, NDP_TAG_NONCE, nonce, sizeof nonce);
+  h.version = NDP_PROTOCOL_VERSION;
+  h.kind = NDP_KIND_REQ;
+  h.flags = 0;
+  h.request_id = 1;
+  h.command = NDP_CMD_HELLO;
+  h.status = 0;
+  h.payload_len = (uint32_t)w.len;
+
+  CHECK(ndp_agent_handle(&a, &h, req_payload, out, sizeof out) > 0, "HELLO must not crash and must produce a response");
+  CHECK(ndp_header_decode(out, &rh) == NDP_OK && rh.kind == NDP_KIND_RES && rh.status == NDP_OK,
+        "HELLO response must be a successful RES frame");
+  CHECK(ndp_tlv_find(out + NDP_HEADER_SIZE, rh.payload_len, NDP_TAG_AUTH, &auth_val, &auth_len) &&
+        auth_len == 4 && memcmp(auth_val, "none", 4) == 0,
+        "HELLO response AUTH field must read \"none\"");
+}
+
 /* ---------------------------------------------------------------- pairing / authentication */
 static void test_auth_primitives(void) {
   int i;
@@ -1000,6 +1043,7 @@ int main(void) {
   test_traversal_and_access();
   test_access_effective_level();
   test_dialogues();
+  test_hello_survives_unset_auth();
   test_auth_primitives();
   test_keystore();
   test_pair_management();

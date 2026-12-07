@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.3.2 — Security fix: the app crashed (and could lock up the console) when a computer connected
+- **Fixed a crash on every HELLO** — the first message any computer, `ndev`, or the web page sends when connecting —
+  introduced in 2.3.0. The 2.3.0 AuroraOS commit dropped the line that set the connection's auth mode, leaving it
+  unset; the agent then read that missing value while building its reply and crashed.
+- **This release removes pairing entirely** instead of restoring it: as of 2.3.2, NSD Bridge no longer asks a
+  computer to pair before it can use the protocol. Any device on the same Wi-Fi can connect while the app is open —
+  see [SECURITY.md](SECURITY.md) for what still protects you (the console's own READ_ONLY/DEVELOPMENT switch,
+  protected system folders, trash instead of real deletion) and what no longer does. Use NSD Bridge only on networks
+  you trust, and close the app when you're done with it.
+- Hardened the agent's startup so a missing auth setting can never crash it like this again, regardless of what the
+  app that embeds it passes in.
+
 ## 2.3.1 — Fixed: AuroraOS failed to install on a fresh SD card
 - **Fixed: installing AuroraOS for the first time failed with "cannot write to the SD card"** on any console that
   never had an `/Aurora` or `/luma/payloads` folder yet. The destination folders were only created right before the

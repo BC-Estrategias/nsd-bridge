@@ -780,6 +780,7 @@ int main(int argc, char **argv) {
   cfg.platform = "3ds";
   cfg.agent_version = NDP_AGENT_VERSION;
   cfg.mode = AGENT_START_MODE;
+  cfg.auth = "none"; /* no pairing since the AuroraOS commit; see SECURITY.md */
   cfg.max_frame = NDP_DEFAULT_MAX_FRAME;
   cfg.random_bytes = random_bytes;
   cfg.device_info = device_info;

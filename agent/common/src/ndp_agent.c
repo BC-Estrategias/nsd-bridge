@@ -17,6 +17,7 @@ const char *ndp_mode_name(ndp_mode m) {
 void ndp_agent_init(ndp_agent *a, const ndp_agent_config *cfg) {
   memset(a, 0, sizeof *a);
   a->cfg = *cfg;
+  if (!a->cfg.auth) a->cfg.auth = "none"; /* a NULL auth must never reach do_hello's strlen() */
   if (cfg->policy) a->policy = *cfg->policy;
   else ndp_policy_init_default(&a->policy);
   a->sec.required = cfg->auth && strcmp(cfg->auth, "required") == 0;
