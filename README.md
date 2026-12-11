@@ -51,7 +51,7 @@ Open `http://<console-ip>:8080` (the address is on the console's top screen) in 
 A server with 13 `nintendo_*` tools (Claude Code, Codex, …): device info, list/stat/read/write/mkdir/move/delete, upload/download to a local sandbox folder, agent log. Finds the console on its own when the IP changes (DHCP).
 
 ## Why it's safe to point an AI at your SD card
-- **Starts READ_ONLY.** Press **X** on the console to allow writes. No network command can change the mode.
+- **Starts in DEVELOPMENT mode (writes on)** as of 2.3.3. Press **X** on the console to switch back to READ_ONLY. No network command can change the mode.
 - **You choose the folders**, physically, on the console: **A** → *Access folders* → **Y** cycles closed → read → read+write. Nothing over the network can widen this.
 - **System zones are never writable**, even inside an opened `/`: on the 3DS, `/Nintendo 3DS`, `/luma` (except `/luma/plugins` and `/luma/titles`), `/boot.firm`, `/gm9`, `/private`; on the DSi, `/_nds` (TWiLight Menu++/nds-bootstrap's own folder); and, on either, the agent's own config.
 - **The CLI and the MCP server must be paired**, by comparing a 6-digit number shown on both screens (X25519, nobody in the middle can fake a match). The key never crosses the network. **The MCP server has no pairing tool** — an assistant cannot pair itself. **The web page needs no pairing** (v1.7.1+): any device on your network that opens its address while the app is open can browse the opened folders, and nothing can be written until you press X on the console and open a folder for writing. If you would rather the browser paired too, create `config/require-web-pairing` on the SD card (see the FAQ on the page).
@@ -68,7 +68,7 @@ The portable core (`agent/common`) was written platform-agnostic from day one �
 Requirements: a 3DS with Luma3DS and the Homebrew Launcher (or FBI for a CIA), or a DSi with TWiLight Menu++; Wi-Fi; and Node ≥ 22.18 on your computer.
 
 1. **Get the agent** onto the SD card: build it (below) or grab `nsd-bridge-vX.Y.Z.3dsx` / `.cia` (3DS) or `nsd-bridge-dsi-vX.Y.Z.nds` (DSi) from [releases](https://github.com/BC-Estrategias/nsd-bridge/releases/latest).
-2. **Open it** on the console — it shows its IP, the page address, and `Mode: READ_ONLY`.
+2. **Open it** on the console — it shows its IP, the page address, and `Mode: DEVELOPMENT`.
 3. **Pair** (once per computer): press **Y** on the console, then
    ```bash
    node bridge/packages/cli/src/main.ts pair <console-ip>

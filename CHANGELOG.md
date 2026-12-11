@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.3 — Starts with writes already on
+- **NSD Bridge now starts in DEVELOPMENT mode (writes on)** instead of READ_ONLY. Pressing X every launch was pure
+  friction for a tool whose whole point is writing to the console — ports, translations, iterating fast. Press
+  **X** on the console any time you want to switch back to READ_ONLY; nothing over the network can do that for
+  you. Writing anything still requires the folder to be opened for writing on the console itself, and protected
+  system zones are still never writable — see [SECURITY.md](SECURITY.md).
+
 ## 2.3.2 — Security fix: the app crashed (and could lock up the console) when a computer connected
 - **Fixed a crash on every HELLO** — the first message any computer, `ndev`, or the web page sends when connecting —
   introduced in 2.3.0. The 2.3.0 AuroraOS commit dropped the line that set the connection's auth mode, leaving it

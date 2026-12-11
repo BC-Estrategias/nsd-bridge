@@ -51,7 +51,7 @@ Abra `http://<ip-do-console>:8080` (o endereço aparece na tela de cima do conso
 Um servidor com 13 ferramentas `nintendo_*` (Claude Code, Codex, …): info do dispositivo, listar/verificar/ler/escrever/criar pasta/mover/apagar, upload/download pra uma pasta local isolada, log do agente. Acha o console sozinho na rede quando o IP muda (DHCP).
 
 ## Por que é seguro apontar uma IA pro seu cartão SD
-- **Começa em READ_ONLY.** Aperte **X** no console pra liberar escrita. Nenhum comando pela rede muda o modo.
+- **Começa em DEVELOPMENT (escrita liberada)** a partir da 2.3.3. Aperte **X** no console pra voltar a READ_ONLY. Nenhum comando pela rede muda o modo.
 - **Você escolhe as pastas**, fisicamente, no console: **A** → *Access folders* → **Y** alterna fechada → leitura → leitura+escrita. Nada pela rede amplia essa lista.
 - **Zonas do sistema nunca aceitam escrita**, mesmo com `/` liberado: no 3DS, `/Nintendo 3DS`, `/luma` (exceto `/luma/plugins` e `/luma/titles`), `/boot.firm`, `/gm9`, `/private`; no DSi, `/_nds` (a pasta do próprio TWiLight Menu++/nds-bootstrap); e, em qualquer um dos dois, a config do próprio agente.
 - **O CLI e o servidor MCP precisam ser pareados**, comparando um número de 6 dígitos nas duas telas (X25519, ninguém no meio consegue forjar uma coincidência). A chave nunca trafega pela rede. **O servidor MCP não tem ferramenta de pareamento** — um assistente não consegue se parear sozinho. **A página web não exige pareamento** (v1.7.1+): qualquer aparelho da sua rede que abrir o endereço dela com o app aberto consegue navegar pelas pastas liberadas, e nada pode ser gravado até você apertar X no console e liberar uma pasta para escrita. Se preferir que o navegador também pareie, crie `config/require-web-pairing` no cartão SD (veja o FAQ da página).
@@ -68,7 +68,7 @@ O núcleo portável (`agent/common`) foi escrito sem depender de plataforma desd
 Requisitos: um 3DS com Luma3DS e o Homebrew Launcher (ou FBI pra instalar uma CIA), ou um DSi com TWiLight Menu++; Wi-Fi; e Node ≥ 22.18 no computador.
 
 1. **Leve o agente** pro cartão SD: compile (abaixo) ou pegue `nsd-bridge-vX.Y.Z.3dsx` / `.cia` (3DS) ou `nsd-bridge-dsi-vX.Y.Z.nds` (DSi) nas [releases](https://github.com/BC-Estrategias/nsd-bridge/releases/latest).
-2. **Abra** no console — ele mostra o IP, o endereço da página e `Mode: READ_ONLY`.
+2. **Abra** no console — ele mostra o IP, o endereço da página e `Mode: DEVELOPMENT`.
 3. **Pareie** (uma vez por computador): aperte **Y** no console, depois
    ```bash
    node bridge/packages/cli/src/main.ts pair <ip-do-console>

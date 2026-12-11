@@ -39,12 +39,13 @@
 #define AGENT_WEB_DEFAULT 1
 #endif
 
-/* The agent starts READ_ONLY: nothing can be written until the person at the console presses X (DEVELOPMENT mode).
- * Even then writes only reach the folders opened in the on-console folder editor (A), never the protected system
- * zones. A developer build that starts with writes already on is made with `NDEV_DEV=1 ./scripts/build-3ds.sh`.
+/* As of 2.3.3 the agent starts in DEVELOPMENT (writes on) rather than READ_ONLY: a deliberate choice for a tool
+ * whose own purpose is writing to the console during port/translation development, where pressing X every launch
+ * was pure friction. Writes still only reach the folders opened in the on-console folder editor (A), never the
+ * protected system zones; X still toggles back to READ_ONLY when wanted. See SECURITY.md.
  * There is no pairing: anyone reachable on the LAN while the app is open can connect (see SECURITY.md). */
 #ifndef AGENT_START_MODE
-#define AGENT_START_MODE NDP_MODE_READ_ONLY
+#define AGENT_START_MODE NDP_MODE_DEVELOPMENT
 #endif
 #define AGENT_DIR "sdmc:/3ds/nintendo-dev-agent"
 #define CONFIG_DIR AGENT_DIR "/config"
