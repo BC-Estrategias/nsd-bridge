@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.3.4 — /luma/locales is now writable
+- **A new write exception for `/luma/locales`**, alongside the existing `/luma/plugins` and `/luma/titles` — a
+  folder the owner makes themselves to hold port/translation assets. The rest of `/luma` (`luma.ini`, payloads,
+  sysmodules, ...) stays protected, since writing there can stop the console from booting.
+
 ## 2.3.3 — Starts with writes already on
 - **NSD Bridge now starts in DEVELOPMENT mode (writes on)** instead of READ_ONLY. Pressing X every launch was pure
   friction for a tool whose whole point is writing to the console — ports, translations, iterating fast. Press

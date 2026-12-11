@@ -220,7 +220,7 @@ static void test_policy(void) {
   int i;
   ndp_policy def;
   ndp_policy_init_default(&def);
-  CHECK(def.read_roots.count == 1 && def.write_roots.count == 1 && def.never_write.count == 6 && def.write_except.count == 2, "default lists");
+  CHECK(def.read_roots.count == 1 && def.write_roots.count == 1 && def.never_write.count == 6 && def.write_except.count == 3, "default lists");
   for (i = 0; i < V_POLICY_N; i++) {
     const v_policy_t *e = &v_policies[i];
     ndp_policy p;
@@ -243,6 +243,23 @@ static void test_policy(void) {
               strcmp(norm, "/3ds/nintendo-dev-agent/a.txt") == 0,
           "default policy allows agent folder");
     CHECK(ndp_pathlist_add(&p.read_roots, "relative") == NDP_ST_PATH_INVALID, "list rejects invalid path");
+  }
+  { /* /luma/locales (a folder the owner made for port/translation work) is writable once the owner has opened "/"
+     * for writing (the on-console folder editor, same as this project's own README describes); the rest of /luma,
+     * including its other subfolders like /luma/payloads, stays protected even then -- the exception must not
+     * widen into a blanket /luma unlock */
+    ndp_policy p;
+    const uint8_t locales_path[] = "/luma/locales/pt-br.bin";
+    const uint8_t payloads_path[] = "/luma/payloads/x.firm";
+    char norm[NDP_PATH_MAX + 1];
+    ndp_policy_init_default(&p);
+    CHECK(ndp_pathlist_add(&p.write_roots, "/") == NDP_OK, "test setup: open \"/\" for writing");
+    CHECK(ndp_policy_check(&p, NDP_MODE_DEVELOPMENT, 1, locales_path, sizeof locales_path - 1, norm) == NDP_OK &&
+              strcmp(norm, "/luma/locales/pt-br.bin") == 0,
+          "/luma/locales must be writable");
+    CHECK(ndp_policy_check(&p, NDP_MODE_DEVELOPMENT, 1, payloads_path, sizeof payloads_path - 1, NULL) ==
+              NDP_ST_PROTECTED_PATH,
+          "/luma/payloads must stay protected");
   }
 }
 

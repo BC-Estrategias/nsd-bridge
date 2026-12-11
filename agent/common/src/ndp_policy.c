@@ -19,9 +19,10 @@ int ndp_pathlist_add(ndp_pathlist *l, const char *path) {
 static const char *const DEFAULT_NEVER_READ[] = {"/3ds/nintendo-dev-agent/config"};
 static const char *const DEFAULT_NEVER_WRITE[] = {"/Nintendo 3DS", "/luma", "/boot.firm", "/gm9", "/private",
                                                    "/3ds/nintendo-dev-agent/config"};
-/* Plugins (3GX) and per-title file replacements (layeredfs) are what a developer edits under /luma; the rest of
- * it (config.ini, payloads, sysmodules, ...) can stop the console from booting. */
-static const char *const DEFAULT_WRITE_EXCEPT[] = {"/luma/plugins", "/luma/titles"};
+/* Plugins (3GX), per-title file replacements (layeredfs) and the owner's own /luma/locales folder (port/translation
+ * assets) are what a developer edits under /luma; the rest of it (config.ini, payloads, sysmodules, ...) can stop
+ * the console from booting. */
+static const char *const DEFAULT_WRITE_EXCEPT[] = {"/luma/plugins", "/luma/titles", "/luma/locales"};
 
 static const char *const *g_never_read = DEFAULT_NEVER_READ, *const *g_never_write = DEFAULT_NEVER_WRITE,
                          *const *g_write_except = DEFAULT_WRITE_EXCEPT;
