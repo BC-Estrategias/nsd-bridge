@@ -133,6 +133,14 @@ ui_action uitr_handle(u32 down, u32 held, const touchPosition *touch, bool *redr
   /* the list */
   if ((down & (KEY_B | KEY_START)) || ((down & KEY_TOUCH) && tap_in(touch, 0, 20, 320, 40))) { *leave = true; *redraw = true; return UI_NONE; }
   if ((down & KEY_X) && tr_kind() == 0) { lang_filter = (lang_filter + 1) % (n_langs + 1); sel = top = 0; view_rebuild(); *redraw = true; return UI_NONE; }
+  {
+    static uint64_t y_hold_since = 0;
+    uint64_t now = svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000);
+    if (held & KEY_Y) {
+      if (!y_hold_since) y_hold_since = now;
+      else if (now - y_hold_since >= 10000) { tr_hidden_mode_set(!tr_hidden_mode_get()); y_hold_since = 0; *redraw = true; return UI_NONE; }
+    } else y_hold_since = 0;
+  }
   if (down & KEY_Y) { tr_list(true); *redraw = true; return UI_NONE; }
   if (down & KEY_SELECT) { *redraw = true; return UI_TR_LINK; }
   max = nview > UI_LIST_ROWS ? nview - UI_LIST_ROWS : 0;
