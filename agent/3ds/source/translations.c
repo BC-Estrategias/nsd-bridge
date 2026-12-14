@@ -327,13 +327,14 @@ static int list_dir(const char *path) {
 }
 
 /* ------------------------------------------------------------------------------------------------ catalog */
-static void add_pack(const tr_ref *r, const char *path) {
+static void add_pack(const tr_ref *r, const char *path, bool hidden) {
   tr_pack *p;
   if (g_np >= MAX_PACKS) return;
   p = &g_packs[g_np++];
   memset(p, 0, sizeof *p);
   p->ref = *r;
   p->kind = g_kind;
+  p->hidden = hidden;
   snprintf(p->path, sizeof p->path, "%s", path);
 }
 
@@ -381,8 +382,8 @@ static void save_cache(void) {
   if (!f) return;
   fprintf(f, "# %s\n@ %s\n~ %s\n", g_link, g_root, g_etag);
   for (i = 0; i < g_np; i++)
-    fprintf(f, "%s\t%s - %s\t%s\t%s\t%s\t%s\t%s\t%s\n", g_packs[i].ref.lang, g_packs[i].ref.id, g_packs[i].ref.game, g_packs[i].ref.team, g_packs[i].ref.version,
-            g_packs[i].desc, g_packs[i].status, g_packs[i].author, g_packs[i].region);
+    fprintf(f, "%s\t%s%s - %s\t%s\t%s\t%s\t%s\t%s\t%s\n", g_packs[i].ref.lang, g_packs[i].hidden ? "X" : "", g_packs[i].ref.id, g_packs[i].ref.game, g_packs[i].ref.team,
+            g_packs[i].ref.version, g_packs[i].desc, g_packs[i].status, g_packs[i].author, g_packs[i].region);
   fclose(f);
 }
 
@@ -410,6 +411,7 @@ static bool load_cache(void) {
   while (ok && fgets(line, sizeof line, f)) {
     char *lang = line, *idn, *team, *ver, *e;
     tr_ref r;
+    bool hid;
     static char path[320];
     char *meta_fields[4] = {NULL, NULL, NULL, NULL};
     size_t l = strlen(line);
@@ -426,7 +428,9 @@ static bool load_cache(void) {
     *ver++ = '\0';
     e = strchr(ver, '\t');
     if (e) *e++ = '\0';
-    if (!tr_parse_ref(lang, idn, team, ver, &r)) continue;
+    hid = tr_name_hidden(idn);
+    if (hid && !tr_hidden_mode_get()) continue;
+    if (!tr_parse_ref(lang, tr_visible_name(idn), team, ver, &r)) continue;
     {
       char *fields[4] = {e, NULL, NULL, NULL}; /* description, status, author, region (older saved copies have none) */
       int fi;
@@ -438,7 +442,7 @@ static bool load_cache(void) {
       else snprintf(path, sizeof path, "%s/%s/%s", idn, team, ver);
     } else if (g_root[0]) snprintf(path, sizeof path, "%s/%s/%s/%s/%s", g_root, lang, idn, team, ver);
     else snprintf(path, sizeof path, "%s/%s/%s/%s", lang, idn, team, ver);
-    add_pack(&r, path);
+    add_pack(&r, path, hid);
     if (g_np > 0) {
       tr_pack *np = &g_packs[g_np - 1];
       if (meta_fields[0]) snprintf(np->desc, sizeof np->desc, "%s", meta_fields[0]);
@@ -504,7 +508,7 @@ static void job_list_mods(void) {
         if (!g_es[v].is_dir) continue;
         if (!tr_parse_ref("mod", games[g].name, mods[m].name, g_es[v].name, &r)) continue;
         snprintf(path, sizeof path, "%s/%s", p2, g_es[v].name);
-        add_pack(&r, path);
+        add_pack(&r, path, false); /* hiding only applies to the translations scan, not mods */
       }
     }
   }
@@ -534,6 +538,7 @@ static void job_list(void) {
   static char p1[420], p2[420], p3[420];
   static dav_entry langs[24];
   int i, nr;
+  bool show_hidden = tr_hidden_mode_get();
   g_np = 0;
   /* the share's root: a "traducoes" folder inside it, or the root already is the catalog */
   nr = list_dir("");
@@ -558,7 +563,7 @@ static void job_list(void) {
     for (g = 0; g < ng && !cancelled(); g++) {
       static dav_entry teams[ES_MAX];
       if (!games[g].is_dir) continue;
-      if (tr_name_hidden(games[g].name) && !tr_hidden_mode_get()) continue;
+      if (tr_name_hidden(games[g].name) && !show_hidden) continue;
       snprintf(p2, sizeof p2, "%s/%s", p1, games[g].name);
       nt = list_dir(p2);
       if (nt < 0) { net_fail("listing"); return; }
@@ -574,7 +579,7 @@ static void job_list(void) {
           if (!g_es[v].is_dir) continue;
           if (!tr_parse_ref(langs[l].name, tr_visible_name(games[g].name), teams[t].name, g_es[v].name, &r)) continue;
           snprintf(path, sizeof path, "%s/%s", p3, g_es[v].name);
-          add_pack(&r, path);
+          add_pack(&r, path, tr_name_hidden(games[g].name));
         }
       }
     }

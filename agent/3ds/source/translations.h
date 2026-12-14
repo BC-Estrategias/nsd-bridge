@@ -17,6 +17,7 @@ typedef struct {
   int mark;              /* 0 none, 1 a folder exists in /luma/titles/<ID> put there by hand, 2 installed by NSD Bridge */
   char inst_version[16]; /* mark 2: the installed version */
   bool update;           /* mark 2: this pack is newer than what is installed */
+  bool hidden;           /* the maintainer-only X prefix was on this pack's game folder */
 } tr_pack;
 
 typedef enum { TRS_IDLE, TRS_LISTING, TRS_READY, TRS_PREPARING, TRS_CONFIRM, TRS_WORKING, TRS_DONE, TRS_ERROR } trs_state;

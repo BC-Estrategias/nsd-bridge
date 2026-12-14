@@ -89,6 +89,16 @@ ui_action uitr_handle(u32 down, u32 held, const touchPosition *touch, bool *redr
   int step, max;
   *leave = false;
   tr_get(&s);
+  {
+    /* tracked on every call, regardless of screen/state, so a long listing or install while Y is
+       still physically held never leaves a stale timer that fires the moment control returns here */
+    static uint64_t y_hold_since = 0;
+    uint64_t now = svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000);
+    if (held & KEY_Y) {
+      if (!y_hold_since) y_hold_since = now;
+      else if (now - y_hold_since >= 10000) { tr_hidden_mode_set(!tr_hidden_mode_get()); y_hold_since = 0; *redraw = true; return UI_NONE; }
+    } else y_hold_since = 0;
+  }
   if (s.revision != built_rev && (s.state == TRS_READY || s.state == TRS_IDLE)) { built_rev = s.revision; tr_refresh_marks(); view_rebuild(); *redraw = true; }
   /* the flow (prepare / confirm / progress / result) takes both screens over */
   if (s.state == TRS_PREPARING || s.state == TRS_LISTING) {
@@ -144,14 +154,6 @@ ui_action uitr_handle(u32 down, u32 held, const touchPosition *touch, bool *redr
   /* the list */
   if ((down & (KEY_B | KEY_START)) || ((down & KEY_TOUCH) && tap_in(touch, 0, 20, 320, 40))) { *leave = true; *redraw = true; return UI_NONE; }
   if ((down & KEY_X) && tr_kind() == 0) { lang_filter = (lang_filter + 1) % (n_langs + 1); sel = top = 0; view_rebuild(); *redraw = true; return UI_NONE; }
-  {
-    static uint64_t y_hold_since = 0;
-    uint64_t now = svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000);
-    if (held & KEY_Y) {
-      if (!y_hold_since) y_hold_since = now;
-      else if (now - y_hold_since >= 10000) { tr_hidden_mode_set(!tr_hidden_mode_get()); y_hold_since = 0; *redraw = true; return UI_NONE; }
-    } else y_hold_since = 0;
-  }
   if (down & KEY_Y) { tr_list(true); *redraw = true; return UI_NONE; }
   if (down & KEY_SELECT) { *redraw = true; return UI_TR_LINK; }
   max = nview > UI_LIST_ROWS ? nview - UI_LIST_ROWS : 0;
@@ -368,7 +370,7 @@ void uitr_draw(const ui_model *m) {
         ui_text(200, 130, 0.7f, COL_GREEN, UI_CENTER, "%s", p->kind == 1 ? (un ? UI_T("Mod removed", "Mod removido") : UI_T("Mod installed", "Mod instalado")) : un ? UI_T("Removed", "Removida") : UI_T("Installed", "Instalada"));
         if (un) ui_text(200, 156, 0.42f, COL_WHITE, UI_CENTER, "%u %s", s.removed, UI_T("files removed", "arquivos removidos"));
         else ui_text(200, 156, 0.4f, COL_CYAN, UI_CENTER, "%s", p->kind == 1 ? UI_T("Back up the save, then open the game (game patching on).", "Faça backup do save e abra o jogo (game patching ligado).") : UI_T("Open the game with \"Enable game patching\" on in Luma.", "Abra o jogo com \"Enable game patching\" ligado no Luma."));
-        if (!un) ui_text(200, 172, 0.38f, COL_CYAN, UI_CENTER, "%s", UI_T("A reboot is recommended after installing the translation.", "É recomendado reiniciar o console após a instalação da tradução."));
+        if (!un) ui_text(200, 172, 0.38f, COL_CYAN, UI_CENTER, "%s", p->kind == 1 ? UI_T("A reboot is recommended after installing the mod.", "É recomendado reiniciar o console após a instalação do mod.") : UI_T("A reboot is recommended after installing the translation.", "É recomendado reiniciar o console após a instalação da tradução."));
       }
     }
     if (s.state == TRS_ERROR) ui_text(200, 150, 0.45f, COL_RED, UI_CENTER, "%.70s", err_text(&s));
