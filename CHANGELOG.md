@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.5 — Offers to reboot after installing a translation or mod
+- **A successful translation or mod install now asks whether to reboot the console** — press **A** to
+  reboot now, **B** to reboot later. Some heavy games (Dragon Quest XI, Xenoblade) can hang on their own
+  splash screen right after an install until the console is rebooted; the real cause wasn't found in NSD
+  Bridge itself, so this is a practical recommendation, not a guarantee. Doesn't apply to uninstalls.
+
 ## 2026-12-13 — License change
 - **The project's own code is no longer Apache-2.0.** See [`LICENSE`](LICENSE): personal, non-commercial use of
   the official releases stays permitted (self-update and the QR installer are unaffected), but copying, modifying,
