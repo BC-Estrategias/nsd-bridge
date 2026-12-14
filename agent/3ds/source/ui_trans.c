@@ -89,16 +89,9 @@ ui_action uitr_handle(u32 down, u32 held, const touchPosition *touch, bool *redr
   int step, max;
   *leave = false;
   tr_get(&s);
-  {
-    /* tracked on every call, regardless of screen/state, so a long listing or install while Y is
-       still physically held never leaves a stale timer that fires the moment control returns here */
-    static uint64_t y_hold_since = 0;
-    uint64_t now = svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000);
-    if (held & KEY_Y) {
-      if (!y_hold_since) y_hold_since = now;
-      else if (now - y_hold_since >= 10000) { tr_hidden_mode_set(!tr_hidden_mode_get()); y_hold_since = 0; *redraw = true; return UI_NONE; }
-    } else y_hold_since = 0;
-  }
+  /* one-shot chord, no state carried between calls: L held + Y pressed toggles the maintainer-only
+     hidden-games mode. Checked before anything else uses Y, so it never also fires a refresh. */
+  if ((held & KEY_L) && (down & KEY_Y)) { tr_hidden_mode_set(!tr_hidden_mode_get()); *redraw = true; return UI_NONE; }
   if (s.revision != built_rev && (s.state == TRS_READY || s.state == TRS_IDLE)) { built_rev = s.revision; tr_refresh_marks(); view_rebuild(); *redraw = true; }
   /* the flow (prepare / confirm / progress / result) takes both screens over */
   if (s.state == TRS_PREPARING || s.state == TRS_LISTING) {
