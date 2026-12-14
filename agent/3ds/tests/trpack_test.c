@@ -137,6 +137,18 @@ int main(int argc, char **argv) {
     size_t l = tr_json_escape("a\"b\\c\nd\x01", esc, sizeof esc);
     assert(l == strlen(esc) && !strcmp(esc, "a\\\"b\\\\c\\nd\\u0001"));
   }
+  {
+    const char *hidden = "X000400000018F200 - Dragon Quest VIII";
+    const char *visible = "000400000018F200 - Dragon Quest VIII";
+    assert(tr_name_hidden(hidden) == true);
+    assert(tr_name_hidden(visible) == false);
+    assert(tr_name_hidden("") == false);
+    assert(!strcmp(tr_visible_name(hidden), visible));
+    assert(tr_visible_name(visible) == visible); /* unchanged, same pointer, not a copy */
+    assert(tr_parse_ref("en", tr_visible_name(hidden), "Team", "v1.0", &r));
+    assert(!strcmp(r.id, "000400000018F200"));
+    assert(!strcmp(r.game, "Dragon Quest VIII"));
+  }
   printf("trpack: all ok\n");
   return 0;
 }

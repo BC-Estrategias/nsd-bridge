@@ -38,6 +38,8 @@ typedef struct {
 
 bool tr_parse_ref(const char *lang, const char *id_and_name, const char *team, const char *version, tr_ref *out);
 int tr_version_cmp(const char *a, const char *b);   /* v1.10 > v1.9; -1, 0, 1 */
+bool tr_name_hidden(const char *id_and_name);       /* true iff the maintainer-only "X" prefix is present */
+const char *tr_visible_name(const char *id_and_name); /* id_and_name, or id_and_name+1 if hidden */
 
 /* ---- what a pack may write ---- */
 bool tr_path_ok(const char *rel);          /* a relative path under /luma/titles/<ID>/: no "..", no absolute, no odd characters */

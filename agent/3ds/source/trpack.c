@@ -161,6 +161,11 @@ static bool is_hex16(const char *s) {
   return true;
 }
 
+/* A real "ID - Name" folder always starts with a hex digit, never literal 'X' */
+bool tr_name_hidden(const char *id_and_name) { return id_and_name[0] == 'X'; }
+
+const char *tr_visible_name(const char *id_and_name) { return tr_name_hidden(id_and_name) ? id_and_name + 1 : id_and_name; }
+
 bool tr_parse_ref(const char *lang, const char *id_and_name, const char *team, const char *version, tr_ref *out) {
   size_t i, l;
   memset(out, 0, sizeof *out);
