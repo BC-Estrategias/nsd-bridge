@@ -27,6 +27,7 @@
 #include "sources.h"
 
 #define CACHE_DIR "sdmc:/3ds/nintendo-dev-agent/cache"
+#define HIDDEN_FLAG_PATH "sdmc:/3ds/nintendo-dev-agent/show-hidden-games"
 #define MAX_PACKS 512
 #define MAX_FILES 20000u
 #define MAX_BYTES (1536ull * 1024ull * 1024ull)
@@ -515,6 +516,18 @@ static void job_list_mods(void) {
   set_state(TRS_READY);
 }
 
+bool tr_hidden_mode_get(void) {
+  struct stat sb;
+  return stat(HIDDEN_FLAG_PATH, &sb) == 0;
+}
+
+void tr_hidden_mode_set(bool on) {
+  if (on) { FILE *f = fopen(HIDDEN_FLAG_PATH, "wb"); if (f) fclose(f); }
+  else remove(HIDDEN_FLAG_PATH);
+  alog("Translations: hidden-games mode %s", on ? "ON" : "off");
+  tr_list(true);
+}
+
 static void job_list(void) {
   if (g_kind == 1) { job_list_mods(); return; }
   int nl, l, ng, g, nt, t, nv, v;
@@ -545,6 +558,7 @@ static void job_list(void) {
     for (g = 0; g < ng && !cancelled(); g++) {
       static dav_entry teams[ES_MAX];
       if (!games[g].is_dir) continue;
+      if (tr_name_hidden(games[g].name) && !tr_hidden_mode_get()) continue;
       snprintf(p2, sizeof p2, "%s/%s", p1, games[g].name);
       nt = list_dir(p2);
       if (nt < 0) { net_fail("listing"); return; }
@@ -558,7 +572,7 @@ static void job_list(void) {
           tr_ref r;
           static char path[420];
           if (!g_es[v].is_dir) continue;
-          if (!tr_parse_ref(langs[l].name, games[g].name, teams[t].name, g_es[v].name, &r)) continue;
+          if (!tr_parse_ref(langs[l].name, tr_visible_name(games[g].name), teams[t].name, g_es[v].name, &r)) continue;
           snprintf(path, sizeof path, "%s/%s", p3, g_es[v].name);
           add_pack(&r, path);
         }

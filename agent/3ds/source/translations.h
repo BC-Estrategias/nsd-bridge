@@ -62,6 +62,8 @@ void tr_reset_link(void);                   /* back to the link this build ships
 bool tr_link_is_default(void);
 
 void tr_list(bool force);                   /* reads the catalog (the saved copy unless force or there is none) */
+bool tr_hidden_mode_get(void);              /* maintainer-only: are X-prefixed hidden games shown? */
+void tr_hidden_mode_set(bool on);           /* toggles and persists it, then re-lists the catalog */
 int tr_count(void);
 const tr_pack *tr_at(int i);
 void tr_refresh_marks(void);                /* recomputes the stars from /luma/titles (quick, main thread) */
