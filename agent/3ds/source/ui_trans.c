@@ -8,6 +8,7 @@
 
 #include "translations.h"
 #include "ui_internal.h"
+#include "alog.h"
 
 enum { TX_LIST, TX_ACTIONS };
 enum { ACT_INSTALL, ACT_UNINSTALL };
@@ -105,6 +106,16 @@ ui_action uitr_handle(u32 down, u32 held, const touchPosition *touch, bool *redr
   if (s.state == TRS_WORKING) {
     if ((down & KEY_B) || ((down & KEY_TOUCH) && tap_in(touch, 88, 160, 233, 210))) { tr_cancel(); *redraw = true; }
     *redraw = true;
+    return UI_NONE;
+  }
+  if (s.state == TRS_DONE && s.job == 0) {
+    if ((down & KEY_A) || ((down & KEY_TOUCH) && tap_in(touch, 10, 145, 155, 195))) {
+      Result r = APT_HardwareResetAsync();
+      if (R_FAILED(r)) { alog("WARN: APT_HardwareResetAsync 0x%08lX", (unsigned long)r); tr_dismiss(); }
+      *redraw = true;
+    } else if ((down & KEY_B) || ((down & KEY_TOUCH) && tap_in(touch, 165, 145, 310, 195))) {
+      tr_dismiss(); *redraw = true;
+    }
     return UI_NONE;
   }
   if (s.state == TRS_DONE || s.state == TRS_ERROR) {
@@ -357,6 +368,7 @@ void uitr_draw(const ui_model *m) {
         ui_text(200, 130, 0.7f, COL_GREEN, UI_CENTER, "%s", p->kind == 1 ? (un ? UI_T("Mod removed", "Mod removido") : UI_T("Mod installed", "Mod instalado")) : un ? UI_T("Removed", "Removida") : UI_T("Installed", "Instalada"));
         if (un) ui_text(200, 156, 0.42f, COL_WHITE, UI_CENTER, "%u %s", s.removed, UI_T("files removed", "arquivos removidos"));
         else ui_text(200, 156, 0.4f, COL_CYAN, UI_CENTER, "%s", p->kind == 1 ? UI_T("Back up the save, then open the game (game patching on).", "Faça backup do save e abra o jogo (game patching ligado).") : UI_T("Open the game with \"Enable game patching\" on in Luma.", "Abra o jogo com \"Enable game patching\" ligado no Luma."));
+        if (!un) ui_text(200, 172, 0.38f, COL_CYAN, UI_CENTER, "%s", UI_T("A reboot is recommended after installing the translation.", "É recomendado reiniciar o console após a instalação da tradução."));
       }
     }
     if (s.state == TRS_ERROR) ui_text(200, 150, 0.45f, COL_RED, UI_CENTER, "%.70s", err_text(&s));
@@ -364,12 +376,16 @@ void uitr_draw(const ui_model *m) {
     ui_bottom_chrome(kind_title(),
                      s.state == TRS_CONFIRM ? (un ? UI_T("Remove this translation?", "Remover esta tradução?") : UI_T("Install this translation?", "Instalar esta tradução?")) :
                      s.state == TRS_WORKING ? (un ? UI_T("Removing", "Removendo") : UI_T("Installing", "Instalando")) : s.state == TRS_DONE ? UI_T("Done", "Concluído") : UI_T("Failed", "Falhou"),
-                     s.state == TRS_CONFIRM ? UI_T("A: Yes   B: Cancel", "A: Sim   B: Cancelar") : s.state == TRS_WORKING ? UI_T("B: Cancel", "B: Cancelar") : "A / B: OK");
+                     s.state == TRS_CONFIRM ? UI_T("A: Yes   B: Cancel", "A: Sim   B: Cancelar") : s.state == TRS_WORKING ? UI_T("B: Cancel", "B: Cancelar") :
+                     s.state == TRS_DONE && s.job == 0 ? UI_T("A: Reboot   B: Later", "A: Reiniciar   B: Depois") : "A / B: OK");
     if (s.state == TRS_CONFIRM) {
       button(10, 145, un ? UI_RGB(0xe5, 0x39, 0x35) : UI_RGB(0x4c, 0xaf, 0x50), un ? UI_T("A: Remove", "A: Remover") : UI_T("A: Install", "A: Instalar"));
       button(165, 145, UI_RGB(0x42, 0x7a, 0xb8), UI_T("B: Cancel", "B: Cancelar"));
     } else if (s.state == TRS_WORKING) {
       button(88, 160, UI_RGB(0xe5, 0x39, 0x35), UI_T("B: Cancel", "B: Cancelar"));
+    } else if (s.state == TRS_DONE && s.job == 0) {
+      button(10, 145, UI_RGB(0xe5, 0x39, 0x35), UI_T("A: Reboot", "A: Reiniciar"));
+      button(165, 145, UI_RGB(0x42, 0x7a, 0xb8), UI_T("B: Later", "B: Depois"));
     } else {
       button(88, 160, UI_RGB(0x42, 0x7a, 0xb8), "OK");
     }
