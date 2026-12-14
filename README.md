@@ -113,4 +113,4 @@ spike/          throwaway experiments (3GX plugin, Game Notes applet) — not pa
 - Not tested on Old 3DS, on Windows with a real console, or with other firmware setups. On the DSi, validated on TWiLight Menu++ from the SD card; an R4i Gold flashcart's own loader fails to associate to Wi-Fi (SD access and the network scan both work) on both a DSi and a DS Lite — untested on other flashcart brands.
 
 ## License
-[Apache-2.0](LICENSE). See [`NOTICE`](NOTICE). Third-party tools used for optional builds (makerom, bannertool, CTRPluginFramework, 3gxtool) are downloaded by you into `third_party/`, which is not part of this repository.
+All rights reserved — see [`LICENSE`](LICENSE). Personal, non-commercial use of the official releases is permitted; copying, modifying, or redistributing the source, or building a competing product from it, is not, without written permission. Embedded/linked third-party components keep their own licenses, see [`NOTICE`](NOTICE). Third-party tools used for optional builds (makerom, bannertool, CTRPluginFramework, 3gxtool) are downloaded by you into `third_party/`, which is not part of this repository.

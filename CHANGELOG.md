@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-13 — License change
+- **The project's own code is no longer Apache-2.0.** See [`LICENSE`](LICENSE): personal, non-commercial use of
+  the official releases stays permitted (self-update and the QR installer are unaffected), but copying, modifying,
+  or redistributing the source, or using it to build a competing product, now requires written permission. This
+  applies going forward only — anyone who already obtained the code under Apache-2.0 keeps those rights for that
+  copy. Embedded/linked third-party components keep their own licenses; see [`NOTICE`](NOTICE), unchanged.
+
 ## 2.3.4 — /luma/locales is now writable
 - **A new write exception for `/luma/locales`**, alongside the existing `/luma/plugins` and `/luma/titles` — a
   folder the owner makes themselves to hold port/translation assets. The rest of `/luma` (`luma.ini`, payloads,
