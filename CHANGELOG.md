@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.0 — Ports
+- **A new "Ports" entry on the main menu**, below Mods: a catalog of 3DS game ports, each installed either
+  straight from a GitHub release or from a versioned Nextcloud folder (always the newest version available).
+  A port can offer an optional extra package (bonus videos, remastered audio, etc.) — NSD Bridge shows what
+  it contains and lets you choose whether to include it, unless the port's team marks it as required.
+
 ## 2.3.5 — Offers to reboot after installing a translation or mod
 - **A successful translation or mod install now asks whether to reboot the console** — press **A** to
   reboot now, **B** to reboot later. Some heavy games (Dragon Quest XI, Xenoblade) can hang on their own

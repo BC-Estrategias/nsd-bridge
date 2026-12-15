@@ -52,6 +52,11 @@ ui_action uitr_handle(u32 down, u32 held, const touchPosition *touch, bool *redr
 void uitr_draw(const ui_model *m);   /* draws both screens */
 void uitr_set_message(const char *m);
 
+/* ---- ports screen (ui_ports.c) ---- */
+void uiports_open(void);
+ui_action uiports_handle(u32 down, u32 held, const touchPosition *touch, bool *redraw, bool *leave);
+void uiports_draw(const ui_model *m);
+
 /* ---- AuroraOS screen (ui_aurora.c) ---- */
 void uiaur_open(void);
 void uiaur_draw(const ui_model *m);
