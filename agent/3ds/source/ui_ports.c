@@ -98,12 +98,22 @@ static void button(float x, float y, uint32_t col, const char *label) {
 static float draw_wrapped(float x, float y, float scale, uint32_t col, int cols, int max_lines, const char *s) {
   int lines = 0;
   while (*s && lines < max_lines) {
-    int n = (int)strlen(s), cut;
+    int n, cut;
     char line[100];
-    if (n > cols) {
+    const char *nl;
+    while (*s == '\n') s++; /* a blank line between paragraphs: skip it, it costs no visible line */
+    if (!*s) break;
+    n = (int)strlen(s);
+    nl = strchr(s, '\n');
+    if (nl && (int)(nl - s) <= cols) {
+      /* a literal newline inside the text (e.g. a paragraph break) is a mandatory break - it must
+       * never end up copied into `line` itself, or C2D_DrawText renders it as its own internal
+       * multi-line block all starting at this same y, stacking right on top of the next call */
+      cut = (int)(nl - s);
+    } else if (n > cols) {
       cut = cols;
-      while (cut > cols / 2 && s[cut] != ' ' && s[cut] != '\n') cut--;
-      if (s[cut] != ' ' && s[cut] != '\n') cut = cols;
+      while (cut > cols / 2 && s[cut] != ' ') cut--;
+      if (s[cut] != ' ') cut = cols;
     } else {
       cut = n;
     }
@@ -142,7 +152,7 @@ void uiports_draw(const ui_model *m) {
       float y = 36;
       ui_text(12, y, 0.5f, COL_WHITE, 0, "%.40s", e->name);
       y += 20;
-      ui_text(12, y, 0.4f, COL_DIM, 0, "%s  %s  %s", e->team, e->from_github ? UI_T("GitHub", "GitHub") : UI_T("Nextcloud", "Nextcloud"), e->version);
+      ui_text(12, y, 0.4f, COL_DIM, 0, "%s  %s", e->team, e->version);
       y += 18;
       if (instr_loaded && instr_text[0]) y = draw_wrapped(12, y, 0.38f, COL_WHITE, 66, 5, instr_text);
       else ui_text(12, y, 0.38f, COL_DIM, 0, "%s", UI_T("No install notes for this port.", "Sem instruções de instalação para este port."));
@@ -170,7 +180,7 @@ void uiports_draw(const ui_model *m) {
     const port_entry *e = port_at(sel);
     if (e) {
       ui_text(12, 40, 0.5f, COL_WHITE, 0, "%.38s", e->name);
-      ui_text(12, 62, 0.42f, COL_DIM, 0, "%s  %s  %s", e->team, e->from_github ? UI_T("GitHub", "GitHub") : UI_T("Nextcloud", "Nextcloud"), e->version);
+      ui_text(12, 62, 0.42f, COL_DIM, 0, "%s  %s", e->team, e->version);
     }
   }
   ui_scene_bottom(COL_BOT_BG);
@@ -178,7 +188,7 @@ void uiports_draw(const ui_model *m) {
   for (i = top; i < n && i < top + UI_LIST_ROWS; i++) {
     const port_entry *e = port_at(i);
     if (!e) continue;
-    snprintf(val, sizeof val, "%s", e->from_github ? UI_T("GitHub", "GitHub") : e->version);
+    snprintf(val, sizeof val, "%s", e->version);
     ui_list_row(i, sel, top, e->name, val, COL_INK);
   }
 }

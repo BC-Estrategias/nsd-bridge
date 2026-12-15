@@ -30,6 +30,7 @@
 #endif
 
 #define CONFIG_PATH "sdmc:/3ds/nintendo-dev-agent/config/ports-url"
+#define PORTS_CACHE_PATH "sdmc:/3ds/nintendo-dev-agent/cache/ports.txt"
 #define PORTS_MAX 64
 #define IO_SIZE (128u * 1024u)
 
@@ -37,6 +38,7 @@ extern const char nsd_ca_pem[], nsd_ca_pem_end[]; /* the Mozilla CA bundle, link
 
 static bool g_init, g_cfg, g_link_default;
 static char g_link[300], g_base[200], g_token[80];
+static char g_catalog_etag[72]; /* the share root's etag when the saved catalog was made */
 static LightLock g_lock;
 static prt_status g_st;
 static port_entry g_ports[PORTS_MAX];
@@ -259,6 +261,31 @@ static bool fetch_etag(const char *path, char *out, size_t cap) {
   return ok;
 }
 
+static const char ETAG_BODY[] =
+    "<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:getetag/></d:prop></d:propfind>";
+
+/* A folder's etag changes whenever anything inside it does (Nextcloud), so one small request tells
+ * whether the saved catalog is still current - mirrors translations.c's own fetch_etag(). Distinct
+ * from the per-file fetch_etag() above: Nextcloud's PROPFIND answer carries the etag in the XML
+ * body, not as a plain HTTP response header, so this reads the body instead of on_header(). */
+static bool fetch_root_etag(char *out, size_t cap) {
+  buf b = {0, 0, 0, 8191, false};
+  const char *e;
+  size_t n = 0;
+  out[0] = '\0';
+  if (!http("PROPFIND", "", "0", ETAG_BODY, false, false, sink_buf, &b) || !b.p) { free(b.p); return false; }
+  e = strstr(b.p, "getetag>");
+  if (e) {
+    for (e += 8; *e && *e != '<' && n + 1 < cap; e++)
+      if ((*e >= '0' && *e <= '9') || (*e >= 'a' && *e <= 'z') || (*e >= 'A' && *e <= 'Z') || *e == '-' || *e == '_') out[n++] = *e;
+    out[n] = '\0';
+  }
+  free(b.p);
+  return n > 0;
+}
+
+static void clean_field(char *t) { for (; *t; t++) if (*t == '\t' || *t == '\n' || *t == '\r') *t = ' '; }
+
 /* ------------------------------------------------------------------------------------------------ catalog scan */
 /* Strict on purpose: only "v" followed by digits and dots (e.g. "v1.2"), nothing else - a name
  * like "v1.0 antigo" or "v1.0-beta" must never reach tr_version_cmp as a version folder. */
@@ -301,6 +328,8 @@ static void scan_game(const char *game_path, const char *visible_name, bool hidd
         fetch_text(p1, obr, sizeof obr);
         snprintf(p1, sizeof p1, "%s/arquivos extras/pacote.md", game_path);
         fetch_text(p1, e.extras_desc, sizeof e.extras_desc);
+        trim_newline(e.extras_desc);
+        clean_field(e.extras_desc); /* goes into the tab-delimited cache file - a stray tab/newline would corrupt it */
         e.has_extras = true;
         e.extras_mandatory = port_extras_mandatory(obr);
         snprintf(e.extras_path, sizeof e.extras_path, "%s/arquivos extras/pacote.zip", game_path);
@@ -327,7 +356,7 @@ static void scan_game(const char *game_path, const char *visible_name, bool hidd
       if (!strcmp(top[i].name, "repositório.md")) { snprintf(p1, sizeof p1, "%s/repositório.md", game_path); fetch_text(p1, repo_text, sizeof repo_text); has_repo = true; }
       else if (!strcmp(top[i].name, "3ds.md")) { snprintf(p1, sizeof p1, "%s/3ds.md", game_path); fetch_text(p1, active3ds, sizeof active3ds); }
       else if (!strcmp(top[i].name, "new 3ds.md")) { snprintf(p1, sizeof p1, "%s/new 3ds.md", game_path); fetch_text(p1, active_new3ds, sizeof active_new3ds); }
-      else if (!strcmp(top[i].name, "equipe.md")) { snprintf(p1, sizeof p1, "%s/equipe.md", game_path); fetch_text(p1, e.team, sizeof e.team); trim_newline(e.team); }
+      else if (!strcmp(top[i].name, "equipe.md")) { snprintf(p1, sizeof p1, "%s/equipe.md", game_path); fetch_text(p1, e.team, sizeof e.team); trim_newline(e.team); clean_field(e.team); }
       else if (!strcmp(top[i].name, "instrução.md")) { snprintf(e.instr_path, sizeof e.instr_path, "%s/instrução.md", game_path); }
     }
   }
@@ -370,6 +399,83 @@ static void scan_catalog(void) {
     if (tr_name_hidden(root[g].name) && !tr_hidden_mode_get()) continue;
     scan_game(root[g].name, tr_visible_name(root[g].name), tr_name_hidden(root[g].name));
   }
+}
+
+/* ------------------------------------------------------------------------------------------------ on-disk cache */
+/* Mirrors translations.c's own save_cache()/load_cache(): a tab-delimited line per port_entry, a
+ * header line tying the file to the configured catalog link (so a changed ports-url config can't
+ * read a stale cache written for a different share), and the share root's etag so a cheap PROPFIND
+ * can tell whether anything changed before doing a full re-scan. */
+static void save_cache(void) {
+  FILE *f;
+  int i;
+  mkdir("sdmc:/3ds/nintendo-dev-agent/cache", 0777);
+  f = fopen(PORTS_CACHE_PATH, "wb");
+  if (!f) return;
+  fprintf(f, "# %s\n~ %s\n", g_link, g_catalog_etag);
+  for (i = 0; i < g_np; i++) {
+    const port_entry *e = &g_ports[i];
+    char hex[65] = "";
+    if (e->has_sha256) { int j; for (j = 0; j < 32; j++) snprintf(hex + j * 2, 3, "%02x", e->sha256[j]); }
+    fprintf(f, "%s\t%d\t%s\t%s\t%d\t%s\t%d\t%s\t%d\t%s\t%d\t%s\t%s\n",
+            e->name, e->hidden, e->team, e->version, e->from_github, e->cia_url,
+            e->has_sha256, hex, e->has_extras, e->extras_path, e->extras_mandatory, e->extras_desc, e->instr_path);
+  }
+  fclose(f);
+}
+
+static bool load_cache(void) {
+  FILE *f = fopen(PORTS_CACHE_PATH, "rb");
+  static char line[2048];
+  bool ok = false;
+  if (!f) return false;
+  if (fgets(line, sizeof line, f) && line[0] == '#' && line[1] == ' ') {
+    size_t l = strlen(line);
+    while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
+    ok = !strcmp(line + 2, g_link);
+  }
+  g_np = 0;
+  g_catalog_etag[0] = '\0';
+  if (ok) {
+    ok = fgets(line, sizeof line, f) && line[0] == '~' && line[1] == ' ';
+    if (ok) {
+      size_t l = strlen(line);
+      while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
+      snprintf(g_catalog_etag, sizeof g_catalog_etag, "%s", line + 2);
+    }
+  }
+  while (ok && g_np < PORTS_MAX && fgets(line, sizeof line, f)) {
+    char *fields[13], *p = line;
+    int nf = 0;
+    port_entry e;
+    size_t l = strlen(line);
+    while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
+    while (nf < 13) {
+      char *t = strchr(p, '\t');
+      fields[nf++] = p;
+      if (!t) break;
+      *t = '\0';
+      p = t + 1;
+    }
+    if (nf < 13) continue; /* a malformed/truncated line: skip it, keep the rest of the cache */
+    memset(&e, 0, sizeof e);
+    snprintf(e.name, sizeof e.name, "%s", fields[0]);
+    e.hidden = atoi(fields[1]) != 0;
+    snprintf(e.team, sizeof e.team, "%s", fields[2]);
+    snprintf(e.version, sizeof e.version, "%s", fields[3]);
+    e.from_github = atoi(fields[4]) != 0;
+    snprintf(e.cia_url, sizeof e.cia_url, "%s", fields[5]);
+    e.has_sha256 = atoi(fields[6]) != 0 && port_hex32_to_bytes(fields[7], e.sha256);
+    e.has_extras = atoi(fields[8]) != 0;
+    snprintf(e.extras_path, sizeof e.extras_path, "%s", fields[9]);
+    e.extras_mandatory = atoi(fields[10]) != 0;
+    snprintf(e.extras_desc, sizeof e.extras_desc, "%s", fields[11]);
+    snprintf(e.instr_path, sizeof e.instr_path, "%s", fields[12]);
+    g_ports[g_np++] = e;
+  }
+  fclose(f);
+  if (!ok) g_np = 0;
+  return ok && g_np > 0;
 }
 
 /* ------------------------------------------------------------------------------------------------ worker thread */
@@ -585,7 +691,7 @@ static void run_extras_job(void) {
   set_extras_state(PRT_EXTRAS_DONE);
 }
 
-typedef enum { PJOB_LIST, PJOB_EXTRAS } pjob_t;
+typedef enum { PJOB_LIST, PJOB_CHECK, PJOB_EXTRAS } pjob_t;
 static pjob_t g_job;
 
 static bool other_feature_busy(void) { return installer_busy() || updater_busy() || tr_busy() || aurora_busy() || src_busy(); }
@@ -593,15 +699,27 @@ static bool other_feature_busy(void) { return installer_busy() || updater_busy()
 static void run(void *arg) {
   (void)arg;
   if (g_job == PJOB_LIST) set_state(PRT_LISTING);
-  if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) { if (g_job == PJOB_LIST) set_state(PRT_ERROR); else set_extras_state(PRT_EXTRAS_ERROR); goto done; }
+  if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) { if (g_job != PJOB_EXTRAS) set_state(PRT_ERROR); else set_extras_state(PRT_EXTRAS_ERROR); goto done; }
   g_c = curl_easy_init();
   g_mh = curl_multi_init();
   g_es = malloc(ES_MAX * sizeof *g_es);
-  if (!g_c || !g_mh || !g_es) { if (g_job == PJOB_LIST) set_state(PRT_ERROR); else set_extras_state(PRT_EXTRAS_ERROR); goto cleanup; }
+  if (!g_c || !g_mh || !g_es) { if (g_job != PJOB_EXTRAS) set_state(PRT_ERROR); else set_extras_state(PRT_EXTRAS_ERROR); goto cleanup; }
   if (g_job == PJOB_LIST) {
     __atomic_store_n(&g_net_busy, true, __ATOMIC_RELEASE);
+    fetch_root_etag(g_catalog_etag, sizeof g_catalog_etag); /* best-effort: an empty etag just means the next PJOB_CHECK always re-scans */
     scan_catalog();
-    if (g_st.state != PRT_ERROR) set_state(PRT_READY);
+    if (g_st.state != PRT_ERROR) { save_cache(); set_state(PRT_READY); }
+  } else if (g_job == PJOB_CHECK) {
+    /* a quiet background refresh: load_cache() already put something on screen, so only switch to
+     * PRT_LISTING (and touch the screen at all) if the catalog actually changed */
+    char now[sizeof g_catalog_etag];
+    __atomic_store_n(&g_net_busy, true, __ATOMIC_RELEASE);
+    if (fetch_root_etag(now, sizeof now) && (!g_catalog_etag[0] || strcmp(now, g_catalog_etag))) {
+      snprintf(g_catalog_etag, sizeof g_catalog_etag, "%s", now);
+      set_state(PRT_LISTING);
+      scan_catalog();
+      if (g_st.state != PRT_ERROR) { save_cache(); set_state(PRT_READY); }
+    } /* unreachable, or unchanged: keep showing the cached list, say nothing */
   } else {
     run_extras_job();
   }
@@ -625,7 +743,7 @@ static bool start(pjob_t job) {
    * itself just enqueued and does no network work of its own until that wait ends (see g_net_busy
    * above) - gating it on other_feature_busy() here is exactly the Final finding 1 deadlock: the
    * installer may already be busy with the very job this thread exists to watch. */
-  bool need_other_idle = (job == PJOB_LIST);
+  bool need_other_idle = (job == PJOB_LIST || job == PJOB_CHECK);
   if (!g_init || !g_cfg || __atomic_load_n(&g_busy, __ATOMIC_ACQUIRE) || (need_other_idle && other_feature_busy())) return false;
   if (g_worker) { threadJoin(g_worker, UINT64_MAX); threadFree(g_worker); g_worker = NULL; }
   g_job = job;
@@ -643,7 +761,14 @@ static bool start(pjob_t job) {
 bool port_busy(void) { return __atomic_load_n(&g_net_busy, __ATOMIC_ACQUIRE); }
 
 void port_list(bool force) {
-  (void)force; /* no on-disk cache for the ports catalog yet: every call does a live scan - see the ledgered Ruling */
+  if (!g_init || !g_cfg || __atomic_load_n(&g_busy, __ATOMIC_ACQUIRE)) return;
+  if (!force && load_cache()) {
+    g_st.active_index = -1;
+    g_st.extras_state = PRT_EXTRAS_NONE;
+    set_state(PRT_READY);
+    start(PJOB_CHECK); /* best-effort background refresh; silently skipped if another feature is busy */
+    return;
+  }
   g_st.active_index = -1;
   g_st.extras_state = PRT_EXTRAS_NONE;
   start(PJOB_LIST);
