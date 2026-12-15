@@ -70,4 +70,7 @@ void uisrc_set_message(const char *m);   /* shown under the "type the link" / de
 /* ---- exported by main.c: true when `path` ("/roms", no "sdmc:") is open for writing ---- */
 bool nsd_write_allowed(const char *path);
 
+/* ---- exported by main.c: true on a New 3DS/New 2DS (APT_CheckNew3DS), false on an Old 3DS/2DS ---- */
+bool device_is_new3ds(void);
+
 #endif

@@ -25,6 +25,7 @@
 #include "updater.h"
 #include "aurora.h"
 #include "sources.h"
+#include "ports.h"
 
 #define CACHE_DIR "sdmc:/3ds/nintendo-dev-agent/cache"
 #define HIDDEN_FLAG_PATH "sdmc:/3ds/nintendo-dev-agent/show-hidden-games"
@@ -1893,7 +1894,7 @@ done:
 
 /* Checked by the 3 entry points below before start(), so a refusal because another feature is
  * running gets a message that says so, instead of start()'s generic thread-creation failure text. */
-static bool other_feature_busy(void) { return installer_busy() || updater_busy() || aurora_busy() || src_busy(); }
+static bool other_feature_busy(void) { return installer_busy() || updater_busy() || aurora_busy() || src_busy() || port_busy(); }
 
 static bool start(int job) {
   s32 prio = 0x30;

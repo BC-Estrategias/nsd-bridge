@@ -19,6 +19,7 @@
 #include "translations.h"
 #include "aurora.h"
 #include "sources.h"
+#include "ports.h"
 
 #define PART_FILE "sdmc:/3ds/nintendo-dev-agent/config/update.part"
 #define PART_PATH_ASCII "/3ds/nintendo-dev-agent/config/update.part"
@@ -319,7 +320,7 @@ static bool start(bool download) {
   s32 prio = 0x30;
   int net_prio;
   if (!g_init || updater_busy()) return false;
-  if (installer_busy() || tr_busy() || aurora_busy() || src_busy()) return false;
+  if (installer_busy() || tr_busy() || aurora_busy() || src_busy() || port_busy()) return false;
   if (g_worker) { threadJoin(g_worker, UINT64_MAX); threadFree(g_worker); g_worker = NULL; }
   if (download) {
     upd_status s;

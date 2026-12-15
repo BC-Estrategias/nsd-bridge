@@ -59,6 +59,10 @@ int main(void) {
     assert(port_pick_version_folder(names, none_valid, 3) == -1);
   }
 
+  assert(port_prefers_github(true, true) == true);
+  assert(port_prefers_github(true, false) == true);
+  assert(port_prefers_github(false, true) == false);
+
   printf("portpack: all ok\n");
   return 0;
 }

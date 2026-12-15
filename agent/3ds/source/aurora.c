@@ -19,6 +19,7 @@
 #include "updater.h"
 #include "translations.h"
 #include "sources.h"
+#include "ports.h"
 
 #define MARKER_FILE "sdmc:/3ds/nintendo-dev-agent/config/aurora-installed"
 #define DEST_ASSETS "sdmc:/Aurora/assets.pak"
@@ -308,7 +309,7 @@ static void start(bool installing) {
   s32 prio = 0x30;
   int net_prio;
   if (!g_init || aurora_busy()) return; /* a second press while our own job is running is a no-op */
-  if (installer_busy() || updater_busy() || tr_busy() || src_busy()) {
+  if (installer_busy() || updater_busy() || tr_busy() || src_busy() || port_busy()) {
     publish(AUR_ERROR, "another download or install is running");
     return;
   }

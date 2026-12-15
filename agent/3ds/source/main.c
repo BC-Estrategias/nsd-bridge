@@ -397,6 +397,8 @@ bool nsd_write_allowed(const char *path) {
   if (ndp_path_normalize((const uint8_t *)path, strlen(path), norm, sizeof norm) != NDP_OK) return false;
   return ndp_access_level(&g_access, norm, NULL) == NDP_LVL_WRITE;
 }
+
+bool device_is_new3ds(void) { return g_is_new3ds; }
 #endif
 
 /* Applies the owner's list as the access policy and saves it. Called by the folder editor after each change. */

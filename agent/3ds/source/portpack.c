@@ -84,3 +84,8 @@ int port_pick_version_folder(const char *const *names, const bool *valid, int co
   }
   return best;
 }
+
+bool port_prefers_github(bool has_repositorio_md, bool has_any_version_folder) {
+  (void)has_any_version_folder;
+  return has_repositorio_md;
+}

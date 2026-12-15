@@ -30,4 +30,9 @@ bool port_hex32_to_bytes(const char *hex64, uint8_t out[32]); /* exactly 64 lowe
  * index of the highest-numbered valid one via tr_version_cmp, or -1 if none are valid. */
 int port_pick_version_folder(const char *const *names, const bool *valid, int count);
 
+/* A port with both a repositório.md and version folders (shouldn't happen, but the real catalog
+ * has already drifted from spec once) always uses the GitHub source; the version folders are
+ * ignored, never merged with it. */
+bool port_prefers_github(bool has_repositorio_md, bool has_any_version_folder);
+
 #endif
