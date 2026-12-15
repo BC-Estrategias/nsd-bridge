@@ -7,6 +7,7 @@
 #define PORTS_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct {
@@ -41,5 +42,11 @@ bool port_busy(void);
 void port_get(prt_status *out);
 int port_count(void);
 const port_entry *port_at(int i);
+
+/* Installs port_at(i)'s .cia via installer_enqueue_url(); include_extras is ignored when
+ * extras_mandatory is true (always included) or has_extras is false. */
+void port_install(int i, bool include_extras);
+/* Fetches port_at(i)'s instrução.md on demand. True and *out filled on success. */
+bool port_fetch_instructions(int i, char *out, size_t cap);
 
 #endif
