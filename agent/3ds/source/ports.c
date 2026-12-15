@@ -42,7 +42,7 @@ static prt_status g_st;
 static port_entry g_ports[PORTS_MAX];
 static int g_np;
 static Thread g_worker;
-static volatile bool g_busy, g_cancel;
+static volatile bool g_busy, g_cancel, g_net_busy;
 
 static bool cancelled(void) { return __atomic_load_n(&g_cancel, __ATOMIC_ACQUIRE) || aptShouldClose(); }
 static void touch(void) { g_st.revision++; }
@@ -160,13 +160,14 @@ static void apply_opts(CURL *c, const char *method, const char *path) {
   curl_easy_setopt(c, CURLOPT_SOCKOPTFUNCTION, nsd_sockopt);
 }
 
-static bool http(const char *method, const char *path, const char *depth, const char *body, bool capture_etag, curl_write_callback sink, void *ud) {
+static bool http(const char *method, const char *path, const char *depth, const char *body, bool capture_etag, bool nobody, curl_write_callback sink, void *ud) {
   struct curl_slist *hdr = NULL;
   CURLcode code = CURLE_FAILED_INIT;
   int running = 1;
   long http_code = 0;
   curl_easy_reset(g_c);
   apply_opts(g_c, method, path);
+  if (nobody) curl_easy_setopt(g_c, CURLOPT_NOBODY, 1L); /* a true HEAD: no response body at all, not just a discarded one */
   curl_easy_setopt(g_c, CURLOPT_WRITEFUNCTION, sink);
   curl_easy_setopt(g_c, CURLOPT_WRITEDATA, ud);
   if (depth) { static char dh[24]; snprintf(dh, sizeof dh, "Depth: %s", depth); hdr = curl_slist_append(hdr, dh); }
@@ -202,6 +203,19 @@ static bool http(const char *method, const char *path, const char *depth, const 
   return code == CURLE_OK && http_code > 0 && http_code < 400;
 }
 
+/* A URL installer_enqueue_url() can use directly: the share's token embedded as the Basic-auth user
+ * (https://TOKEN:@host/public.php/webdav/path), the same pattern sources.c's own src_entry_url()
+ * uses for the same reason - installer.c's downloader has no idea this module even has a token. */
+static bool webdav_url_with_token(const char *rel, char *out, size_t cap) {
+  char enc[700];
+  const char *host = strstr(g_base, "://");
+  if (!host) return false;
+  host += 3;
+  url_encode_path(rel, enc, sizeof enc);
+  snprintf(out, cap, "https://%s:@%s/public.php/webdav/%s", g_token, host, enc);
+  return true;
+}
+
 static void net_fail(const char *what) {
   alog("Ports: %s failed (curl %d, HTTP %ld)", what, g_net_code, g_http_code);
   set_state(PRT_ERROR);
@@ -215,7 +229,7 @@ static int list_dir(const char *path) {
   int n;
   if (path[0]) snprintf(p, sizeof p, "%s/", path);
   else p[0] = '\0';
-  if (!http("PROPFIND", p, "1", PROPFIND_BODY, false, sink_buf, &b)) { free(b.p); return -1; }
+  if (!http("PROPFIND", p, "1", PROPFIND_BODY, false, false, sink_buf, &b)) { free(b.p); return -1; }
   n = b.p ? dav_parse(b.p, b.n, g_es, ES_MAX) : 0;
   free(b.p);
   return n;
@@ -224,7 +238,7 @@ static int list_dir(const char *path) {
 /* Fetches a small text file whole (markers, equipe.md, versao.txt, ...). Empty string on failure. */
 static bool fetch_text(const char *path, char *out, size_t cap) {
   buf b = {0, 0, 0, 65536, false};
-  bool ok = http("GET", path, NULL, NULL, false, sink_buf, &b);
+  bool ok = http("GET", path, NULL, NULL, false, false, sink_buf, &b);
   if (ok && b.p) snprintf(out, cap, "%s", b.p);
   else out[0] = '\0';
   free(b.p);
@@ -239,19 +253,24 @@ static void trim_newline(char *s) {
 /* A HEAD-equivalent: a GET whose body we discard, keeping only the ETag header. */
 static size_t sink_discard(char *ptr, size_t a, size_t b, void *ud) { (void)ptr; (void)ud; return a * b; }
 static bool fetch_etag(const char *path, char *out, size_t cap) {
-  bool ok = http("GET", path, NULL, NULL, true, sink_discard, NULL);
+  bool ok = http("HEAD", path, NULL, NULL, true, true, sink_discard, NULL);
   if (ok) snprintf(out, cap, "%s", g_resp_etag);
   else out[0] = '\0';
   return ok;
 }
 
 /* ------------------------------------------------------------------------------------------------ catalog scan */
+/* Strict on purpose: only "v" followed by digits and dots (e.g. "v1.2"), nothing else - a name
+ * like "v1.0 antigo" or "v1.0-beta" must never reach tr_version_cmp as a version folder. */
 static bool looks_like_version_folder(const char *name) {
-  const char *dot;
-  if (name[0] != 'v' || !isdigit((unsigned char)name[1])) return false;
-  dot = strchr(name, '.');
-  if (!dot || !isdigit((unsigned char)dot[1])) return false;
-  return true;
+  const char *p = name;
+  bool saw_digit = false;
+  if (*p != 'v') return false;
+  for (p++; *p; p++) {
+    if (isdigit((unsigned char)*p)) saw_digit = true;
+    else if (*p != '.') return false;
+  }
+  return saw_digit;
 }
 
 static void scan_game(const char *game_path, const char *visible_name, bool hidden) {
@@ -261,7 +280,7 @@ static void scan_game(const char *game_path, const char *visible_name, bool hidd
   char active3ds[16] = "", active_new3ds[16] = "";
   bool has_repo = false, has_any_version = false;
   char repo_text[400] = "";
-  char best_version_name[32] = "";
+  char best_version_name[32] = "", best_cia_name[64] = "";
   bool have_valid_version = false;
   port_entry e;
 
@@ -294,10 +313,9 @@ static void scan_game(const char *game_path, const char *visible_name, bool hidd
           if (fetch_text(p1, vtext, sizeof vtext) && port_parse_versao(vtext, &pv)) {
             if (!have_valid_version || tr_version_cmp(top[i].name, best_version_name) > 0) {
               snprintf(best_version_name, sizeof best_version_name, "%s", top[i].name);
+              snprintf(best_cia_name, sizeof best_cia_name, "%s", pv.cia.name);
               have_valid_version = true;
               snprintf(e.version, sizeof e.version, "%s", pv.version);
-              snprintf(e.cia_url, sizeof e.cia_url, "%s/public.php/webdav/%s/%s/%s/%s",
-                       g_base, "", game_path, top[i].name, pv.cia.name); /* resolved further below once chosen */
               e.has_sha256 = pv.cia.has_sha256;
               memcpy(e.sha256, pv.cia.sha256, sizeof e.sha256);
             }
@@ -306,7 +324,7 @@ static void scan_game(const char *game_path, const char *visible_name, bool hidd
         }
       }
     } else {
-      if (!strcmp(top[i].name, "repositório.md")) { fetch_text(game_path, repo_text, sizeof repo_text); has_repo = true; }
+      if (!strcmp(top[i].name, "repositório.md")) { snprintf(p1, sizeof p1, "%s/repositório.md", game_path); fetch_text(p1, repo_text, sizeof repo_text); has_repo = true; }
       else if (!strcmp(top[i].name, "3ds.md")) { snprintf(p1, sizeof p1, "%s/3ds.md", game_path); fetch_text(p1, active3ds, sizeof active3ds); }
       else if (!strcmp(top[i].name, "new 3ds.md")) { snprintf(p1, sizeof p1, "%s/new 3ds.md", game_path); fetch_text(p1, active_new3ds, sizeof active_new3ds); }
       else if (!strcmp(top[i].name, "equipe.md")) { snprintf(p1, sizeof p1, "%s/equipe.md", game_path); fetch_text(p1, e.team, sizeof e.team); trim_newline(e.team); }
@@ -326,9 +344,8 @@ static void scan_game(const char *game_path, const char *visible_name, bool hidd
     snprintf(e.version, sizeof e.version, "latest");
     e.has_sha256 = false;
   } else if (have_valid_version) {
-    snprintf(p2, sizeof p2, "%s/%s/%s", game_path, best_version_name, strrchr(e.cia_url, '/') ? strrchr(e.cia_url, '/') + 1 : "");
-    /* resolve the final WebDAV URL for the chosen Nextcloud version's .cia */
-    snprintf(e.cia_url, sizeof e.cia_url, "%s/public.php/webdav/%s", g_base, p2);
+    snprintf(p2, sizeof p2, "%s/%s/%s", game_path, best_version_name, best_cia_name);
+    if (!webdav_url_with_token(p2, e.cia_url, sizeof e.cia_url)) return;
   } else {
     return; /* neither a usable GitHub source nor a usable Nextcloud version: nothing to install, skip this port */
   }
@@ -385,6 +402,19 @@ static bool extras_mkdir_p(const char *rel_dir) {
   return true;
 }
 
+/* Streams straight to the open temp file instead of buffering the whole body in RAM - a large
+ * extras package could otherwise exceed a 3DS's total memory before a single byte reaches disk. */
+typedef struct { FILE *f; uint64_t got, max; bool over; } file_sink;
+static size_t sink_file(char *ptr, size_t a, size_t b, void *ud) {
+  file_sink *x = ud;
+  size_t n = a * b;
+  if (cancelled()) return 0;
+  if (x->got + n > x->max) { x->over = true; return 0; }
+  if (fwrite(ptr, 1, n, x->f) != n) return 0;
+  x->got += n;
+  return n;
+}
+
 /* Downloads the whole zip to a temp file, then extracts entries under "3ds/" (no ".." component)
  * straight onto the SD card. Returns false on any failure, leaving no sidecar (so it retries). */
 static bool extras_download_and_extract(const char *zip_path) {
@@ -401,14 +431,13 @@ static bool extras_download_and_extract(const char *zip_path) {
   set_extras_state(PRT_EXTRAS_DOWNLOADING);
   {
     FILE *f = fopen(tmp, "wb");
-    buf b = {0, 0, 0, 512u * 1024u * 1024u, false};
+    file_sink fs = {NULL, 0, 512ull * 1024u * 1024u, false};
     bool got;
     if (!f) return false;
-    got = http("GET", zip_path, NULL, NULL, false, sink_buf, &b);
-    if (got && b.p) fwrite(b.p, 1, b.n, f);
+    fs.f = f;
+    got = http("GET", zip_path, NULL, NULL, false, false, sink_file, &fs);
     fclose(f);
-    free(b.p);
-    if (!got || cancelled()) { remove(tmp); return false; }
+    if (!got || cancelled() || fs.over) { remove(tmp); return false; }
   }
 
   set_extras_state(PRT_EXTRAS_EXTRACTING);
@@ -427,32 +456,38 @@ static bool extras_download_and_extract(const char *zip_path) {
   {
     tzip_ent e;
     int r;
-    static char rel[400];
+    static char rel[400], dst[420], wtmp[440];
     while ((r = tzip_next(cd, cdsize, &pos, &e)) == TZIP_ENTRY) {
       FILE *wf;
       uint8_t lh[30];
       size_t hl;
       uint64_t remaining = e.csize, produced = 0;
-      const char *slash;
+      uint32_t crc = crc32(0L, Z_NULL, 0);
+      const char *slash, *base;
       if (e.name_len == 0 || e.name_len >= sizeof rel) goto done;
       memcpy(rel, e.name, e.name_len);
       rel[e.name_len] = '\0';
       if (rel[e.name_len - 1] == '/') continue; /* a folder entry */
+      /* macOS's own "Compress" always adds a __MACOSX/ sibling tree - skip it, never abort the
+       * whole extraction over it, same as translations.c's own zip loader does. */
+      if (!strncmp(rel, "__MACOSX/", 9)) continue;
+      base = strrchr(rel, '/'); base = base ? base + 1 : rel;
+      if (tr_skip_name(base)) continue; /* .DS_Store, Thumbs.db, AppleDouble ._x, ... */
       if (strncmp(rel, "3ds/", 4) != 0 || !tr_path_ok(rel)) goto done; /* path-safety: only under 3ds/, never ".." */
       slash = strrchr(rel, '/');
       if (slash) { char dirrel[400]; snprintf(dirrel, sizeof dirrel, "%.*s", (int)(slash - rel), rel); extras_mkdir_p(dirrel); }
-      {
-        static char dst[420];
-        snprintf(dst, sizeof dst, "sdmc:/%s", rel);
-        wf = fopen(dst, "wb");
-      }
+      snprintf(dst, sizeof dst, "sdmc:/%s", rel);
+      snprintf(wtmp, sizeof wtmp, "%s.nsdtmp", dst);
+      wf = fopen(wtmp, "wb");
       if (!wf) goto done;
       if (fseeko(zf, (off_t)e.lho, SEEK_SET) != 0 || fread(lh, 1, 30, zf) != 30 || tzip_local_len(lh, 30, &hl) != 0 ||
-          fseeko(zf, (off_t)(e.lho + hl), SEEK_SET) != 0) { fclose(wf); goto done; }
+          fseeko(zf, (off_t)(e.lho + hl), SEEK_SET) != 0) { fclose(wf); remove(wtmp); goto done; }
       if (e.method == 0) {
         while (remaining && !cancelled()) {
           size_t n = remaining < ZBUF ? (size_t)remaining : ZBUF;
-          if (fread(in, 1, n, zf) != n || fwrite(in, 1, n, wf) != n) { fclose(wf); goto done; }
+          if (fread(in, 1, n, zf) != n) { fclose(wf); remove(wtmp); goto done; }
+          crc = crc32(crc, in, (uInt)n);
+          if (fwrite(in, 1, n, wf) != n) { fclose(wf); remove(wtmp); goto done; }
           remaining -= n;
           produced += n;
         }
@@ -460,12 +495,12 @@ static bool extras_download_and_extract(const char *zip_path) {
         z_stream z;
         int zr = Z_OK;
         memset(&z, 0, sizeof z);
-        if (inflateInit2(&z, -15) != Z_OK) { fclose(wf); goto done; }
+        if (inflateInit2(&z, -15) != Z_OK) { fclose(wf); remove(wtmp); goto done; }
         while (zr != Z_STREAM_END && !cancelled()) {
           size_t got;
           if (z.avail_in == 0) {
             size_t n = remaining < ZBUF ? (size_t)remaining : ZBUF;
-            if (n == 0 || fread(in, 1, n, zf) != n) { inflateEnd(&z); fclose(wf); goto done; }
+            if (n == 0 || fread(in, 1, n, zf) != n) { inflateEnd(&z); fclose(wf); remove(wtmp); goto done; }
             z.next_in = in;
             z.avail_in = (uInt)n;
             remaining -= n;
@@ -473,17 +508,21 @@ static bool extras_download_and_extract(const char *zip_path) {
           z.next_out = out;
           z.avail_out = ZBUF;
           zr = inflate(&z, Z_NO_FLUSH);
-          if (zr != Z_OK && zr != Z_STREAM_END) { inflateEnd(&z); fclose(wf); goto done; }
+          if (zr != Z_OK && zr != Z_STREAM_END) { inflateEnd(&z); fclose(wf); remove(wtmp); goto done; }
           got = ZBUF - z.avail_out;
           if (got) {
             produced += got;
-            if (fwrite(out, 1, got, wf) != got) { inflateEnd(&z); fclose(wf); goto done; }
+            if (produced > e.usize) { inflateEnd(&z); fclose(wf); remove(wtmp); goto done; } /* more than the index says: refuse */
+            crc = crc32(crc, out, (uInt)got);
+            if (fwrite(out, 1, got, wf) != got) { inflateEnd(&z); fclose(wf); remove(wtmp); goto done; }
           }
         }
         inflateEnd(&z);
       }
       fclose(wf);
-      if (cancelled() || produced != e.usize) goto done;
+      if (cancelled() || produced != e.usize || crc != e.crc) { remove(wtmp); goto done; }
+      remove(dst);
+      if (rename(wtmp, dst) != 0) { remove(wtmp); goto done; }
     }
     if (r != TZIP_END) goto done;
   }
@@ -503,7 +542,8 @@ static int g_install_index = -1;
 static void run_extras_job(void) {
   const port_entry *e = port_at(g_install_index);
   char sidecar[360], stored_etag[96] = "", fresh_etag[96] = "";
-  int polls = 0;
+  int stall_polls = 0;
+  uint64_t last_done = 0;
   if (!e) { set_extras_state(PRT_EXTRAS_ERROR); return; }
   set_extras_state(PRT_EXTRAS_CHECKING);
   for (;;) {
@@ -511,12 +551,25 @@ static void run_extras_job(void) {
     installer_get(&is);
     if (is.state == INS_DONE) break;
     if (is.state == INS_ERROR || cancelled()) { set_extras_state(PRT_EXTRAS_ERROR); return; }
-    /* only count stalls while the download/install itself is running - INS_PROBING/INS_CONFIRM
-     * can sit indefinitely waiting on the user's own confirm tap, which is not a stall */
-    if (is.state == INS_INSTALLING) { if (++polls > 2400) { set_extras_state(PRT_EXTRAS_ERROR); return; } } /* ~4 minutes at 100ms */
-    else polls = 0;
+    /* only a real stall - the install running but making zero byte progress - counts, not elapsed
+     * time: a normal multi-hundred-MB CIA over 3DS Wi-Fi routinely takes several minutes and must
+     * not be mistaken for a stall (Final finding 8). INS_PROBING/INS_CONFIRM can sit indefinitely
+     * waiting on the user's own confirm tap, which is never a stall either. */
+    if (is.state == INS_INSTALLING) {
+      if (is.done != last_done) { last_done = is.done; stall_polls = 0; }
+      else if (++stall_polls > 600) { set_extras_state(PRT_EXTRAS_ERROR); return; } /* ~60s with no byte progress at all */
+    } else {
+      stall_polls = 0;
+      last_done = 0;
+    }
     svcSleepThread(100000000LL);
   }
+  /* Only from here does this job do any network work of its own - port_busy() (and therefore every
+   * other feature's own busy-check) must not see the wait above as "Ports is busy": installer.c's
+   * own queue_advance() checks port_busy() too, and a queued job behind the one just enqueued could
+   * otherwise never start while this very wait loop is waiting on the installer itself (Final
+   * finding 1). See the matching start()/g_net_busy split below. */
+  __atomic_store_n(&g_net_busy, true, __ATOMIC_RELEASE);
   extras_sidecar_path(e->name, sidecar, sizeof sidecar);
   slurp(sidecar, stored_etag, sizeof stored_etag);
   trim_newline(stored_etag);
@@ -546,6 +599,7 @@ static void run(void *arg) {
   g_es = malloc(ES_MAX * sizeof *g_es);
   if (!g_c || !g_mh || !g_es) { if (g_job == PJOB_LIST) set_state(PRT_ERROR); else set_extras_state(PRT_EXTRAS_ERROR); goto cleanup; }
   if (g_job == PJOB_LIST) {
+    __atomic_store_n(&g_net_busy, true, __ATOMIC_RELEASE);
     scan_catalog();
     if (g_st.state != PRT_ERROR) set_state(PRT_READY);
   } else {
@@ -560,12 +614,19 @@ cleanup:
   g_es = NULL;
   curl_global_cleanup();
 done:
+  __atomic_store_n(&g_net_busy, false, __ATOMIC_RELEASE);
   __atomic_store_n(&g_busy, false, __ATOMIC_RELEASE);
 }
 
 static bool start(pjob_t job) {
   s32 prio = 0x30;
-  if (!g_init || !g_cfg || __atomic_load_n(&g_busy, __ATOMIC_ACQUIRE) || other_feature_busy()) return false;
+  /* PJOB_LIST does its own network work from the first instant (the catalog scan), so it must wait
+   * its turn like every other feature. PJOB_EXTRAS starts by waiting on the installer job Ports
+   * itself just enqueued and does no network work of its own until that wait ends (see g_net_busy
+   * above) - gating it on other_feature_busy() here is exactly the Final finding 1 deadlock: the
+   * installer may already be busy with the very job this thread exists to watch. */
+  bool need_other_idle = (job == PJOB_LIST);
+  if (!g_init || !g_cfg || __atomic_load_n(&g_busy, __ATOMIC_ACQUIRE) || (need_other_idle && other_feature_busy())) return false;
   if (g_worker) { threadJoin(g_worker, UINT64_MAX); threadFree(g_worker); g_worker = NULL; }
   g_job = job;
   __atomic_store_n(&g_cancel, false, __ATOMIC_RELEASE);
@@ -576,7 +637,10 @@ static bool start(pjob_t job) {
   return true;
 }
 
-bool port_busy(void) { return __atomic_load_n(&g_busy, __ATOMIC_ACQUIRE); }
+/* What other features see: busy only while this module is actually doing its own network work
+ * (a catalog scan, or the download/extract phase of an extras job) - not while merely waiting on
+ * another feature's job, which g_busy alone would also report (Final finding 1). */
+bool port_busy(void) { return __atomic_load_n(&g_net_busy, __ATOMIC_ACQUIRE); }
 
 void port_list(bool force) {
   (void)force; /* no on-disk cache for the ports catalog yet: every call does a live scan - see the ledgered Ruling */
@@ -587,7 +651,11 @@ void port_list(bool force) {
 
 void port_install(int i, bool include_extras) {
   const port_entry *e = port_at(i);
-  if (!e || port_busy()) return;
+  /* re-entrancy guard: this module's own worker thread, not port_busy() - a prior install's
+   * extras job may still be in its wait-on-the-installer phase (g_net_busy false there on
+   * purpose, see port_busy() above), and a second port_install() call racing in then would
+   * stomp g_install_index out from under it. */
+  if (!e || __atomic_load_n(&g_busy, __ATOMIC_ACQUIRE)) return;
   if (!installer_enqueue_url(e->cia_url, e->has_sha256 ? e->sha256 : NULL, NULL)) return;
   g_st.active_index = i;
   if (e->has_extras && (e->extras_mandatory || include_extras)) {
@@ -601,7 +669,10 @@ void port_install(int i, bool include_extras) {
 bool port_fetch_instructions(int i, char *out, size_t cap) {
   const port_entry *e = port_at(i);
   bool ok;
-  if (!e || e->instr_path[0] == '\0' || port_busy()) { out[0] = '\0'; return false; }
+  /* same re-entrancy reasoning as port_install() above, plus other_feature_busy(): this call does
+   * its own curl_global_init()/socket use synchronously on the calling thread (Final finding 7's
+   * network-contention half - the UI-thread-blocking half is deferred, see the ledgered Ruling). */
+  if (!e || e->instr_path[0] == '\0' || __atomic_load_n(&g_busy, __ATOMIC_ACQUIRE) || other_feature_busy()) { out[0] = '\0'; return false; }
   if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) { out[0] = '\0'; return false; }
   g_c = curl_easy_init();
   g_mh = curl_multi_init();

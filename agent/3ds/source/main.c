@@ -21,6 +21,7 @@
 #include "installer.h"
 #include "titles.h"
 #include "translations.h"
+#include "ports.h"
 #include "qr.h"
 #include "sources.h"
 #include "ui.h"
@@ -1134,6 +1135,7 @@ quit:
   qr_stop();
   aptUnhook(&g_apt_cookie);
   tr_shutdown();
+  port_shutdown();
   titles_shutdown();
   src_shutdown();
   aurora_shutdown();

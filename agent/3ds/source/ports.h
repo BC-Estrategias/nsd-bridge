@@ -16,7 +16,7 @@ typedef struct {
   char team[48];          /* equipe.md, one line */
   char version[16];       /* chosen version: versao.txt's version, or "latest" for a GitHub source */
   bool from_github;       /* true: repositório.md source; false: Nextcloud vX.Y source */
-  char cia_url[320];      /* fully resolved URL to download the .cia from */
+  char cia_url[600];      /* fully resolved URL to download the .cia from (Nextcloud: token embedded, path percent-encoded) */
   bool has_sha256;
   uint8_t sha256[32];
   bool has_extras;        /* "arquivos extras/pacote.zip" exists for this port */

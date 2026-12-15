@@ -94,6 +94,9 @@ int main(int argc, char **argv) {
   /* versions compare by number, not by text */
   assert(tr_version_cmp("v1.10", "v1.9") > 0 && tr_version_cmp("v1.9", "v1.10") < 0);
   assert(tr_version_cmp("v2", "v2.0") == 0 && tr_version_cmp("v1.2.1", "v1.2") > 0 && tr_version_cmp("v1.2", "v1.2") == 0);
+  /* non-numeric trailing text must never hang (strtoul making no progress used to spin forever) */
+  assert(tr_version_cmp("v1.0 antigo", "v1.0") == 0);
+  assert(tr_version_cmp("v1.0-beta", "v1.0") == 0);
 
   /* what a pack may write */
   assert(tr_path_ok("romfs/message/texts.bin") && tr_path_ok("code.ips") && tr_path_ok("exefs/code.bin") && tr_path_ok("romfs/Pok\xC3\xA9mon.bin"));

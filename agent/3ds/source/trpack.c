@@ -192,8 +192,10 @@ int tr_version_cmp(const char *a, const char *b) {
   if (*a == 'v') a++;
   if (*b == 'v') b++;
   while (*a || *b) {
+    const char *pa = a, *pb = b;
     unsigned long x = strtoul(a, (char **)&a, 10), y = strtoul(b, (char **)&b, 10);
     if (x != y) return x < y ? -1 : 1;
+    if (a == pa && b == pb) break; /* neither side had a digit here (trailing junk): stop, don't spin forever */
     if (*a == '.') a++;
     if (*b == '.') b++;
     if (!*a && !*b) break;
