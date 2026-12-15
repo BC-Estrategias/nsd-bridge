@@ -19,6 +19,7 @@ typedef struct {
   bool has_sha256;
   uint8_t sha256[32];
   bool has_extras;        /* "arquivos extras/pacote.zip" exists for this port */
+  char extras_path[360];  /* this port's "<game>/arquivos extras/pacote.zip" WebDAV path */
   bool extras_mandatory;  /* arquivos extras/obrigatorio.md == "sim" */
   char extras_desc[160];  /* arquivos extras/pacote.md, one line */
   char instr_path[320];   /* resolved WebDAV path to this port's instrução.md, fetched on demand */

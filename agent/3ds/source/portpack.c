@@ -89,3 +89,7 @@ bool port_prefers_github(bool has_repositorio_md, bool has_any_version_folder) {
   (void)has_any_version_folder;
   return has_repositorio_md;
 }
+
+bool port_extras_up_to_date(const char *stored_etag, const char *fresh_etag) {
+  return stored_etag[0] != '\0' && !strcmp(stored_etag, fresh_etag);
+}

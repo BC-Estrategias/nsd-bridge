@@ -63,6 +63,10 @@ int main(void) {
   assert(port_prefers_github(true, false) == true);
   assert(port_prefers_github(false, true) == false);
 
+  assert(port_extras_up_to_date("", "\"abc123\"") == false);
+  assert(port_extras_up_to_date("\"abc123\"", "\"abc123\"") == true);
+  assert(port_extras_up_to_date("\"abc123\"", "\"def456\"") == false);
+
   printf("portpack: all ok\n");
   return 0;
 }

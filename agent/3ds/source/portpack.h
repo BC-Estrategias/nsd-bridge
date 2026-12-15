@@ -35,4 +35,7 @@ int port_pick_version_folder(const char *const *names, const bool *valid, int co
  * ignored, never merged with it. */
 bool port_prefers_github(bool has_repositorio_md, bool has_any_version_folder);
 
+/* An empty stored_etag means "never successfully extracted", so always re-download. */
+bool port_extras_up_to_date(const char *stored_etag, const char *fresh_etag);
+
 #endif
