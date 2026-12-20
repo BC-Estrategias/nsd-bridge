@@ -528,13 +528,19 @@ static bool extras_download_and_extract(const char *zip_path, const char *dest_f
   set_extras_state(PRT_EXTRAS_DOWNLOADING);
   {
     FILE *f = fopen(tmp, "wb");
-    file_sink fs = {NULL, 0, 512ull * 1024u * 1024u, false};
+    file_sink fs = {NULL, 0, 2048ull * 1024u * 1024u, false}; /* a sane upper bound on SD writes, not a RAM limit (streamed straight to disk); the catalog's own extras.zip already passed 512 MiB once */
     bool got;
     if (!f) return false;
     fs.f = f;
     got = http("GET", zip_path, NULL, NULL, false, false, sink_file, &fs);
     fclose(f);
-    if (!got || cancelled() || fs.over) { remove(tmp); return false; }
+    if (!got || cancelled() || fs.over) {
+      alog("Ports: extras download failed (got %llu bytes, curl %d, HTTP %ld, over-cap %d)",
+           (unsigned long long)fs.got, g_net_code, g_http_code, fs.over);
+      remove(tmp);
+      return false;
+    }
+    alog("Ports: extras downloaded %llu bytes", (unsigned long long)fs.got);
   }
 
   set_extras_state(PRT_EXTRAS_EXTRACTING);
@@ -674,9 +680,12 @@ static void run_extras_job(void) {
   extras_sidecar_path(e->name, sidecar, sizeof sidecar);
   slurp(sidecar, stored_etag, sizeof stored_etag);
   trim_newline(stored_etag);
-  if (!fetch_etag(e->extras_path, fresh_etag, sizeof fresh_etag)) { set_extras_state(PRT_EXTRAS_ERROR); return; }
-  if (port_extras_up_to_date(stored_etag, fresh_etag)) { set_extras_state(PRT_EXTRAS_DONE); return; }
-  if (!extras_download_and_extract(e->extras_path, e->extras_dest)) { set_extras_state(PRT_EXTRAS_ERROR); return; }
+  alog("Ports: extras for '%s': checking %s", e->name, e->extras_path);
+  if (!fetch_etag(e->extras_path, fresh_etag, sizeof fresh_etag)) { alog("Ports: extras for '%s': could not read the zip's etag", e->name); set_extras_state(PRT_EXTRAS_ERROR); return; }
+  if (port_extras_up_to_date(stored_etag, fresh_etag)) { alog("Ports: extras for '%s': already up to date (etag unchanged), skipping the download", e->name); set_extras_state(PRT_EXTRAS_DONE); return; }
+  alog("Ports: extras for '%s': downloading and extracting into %s", e->name, e->extras_dest);
+  if (!extras_download_and_extract(e->extras_path, e->extras_dest)) { alog("Ports: extras for '%s': download/extraction failed", e->name); set_extras_state(PRT_EXTRAS_ERROR); return; }
+  alog("Ports: extras for '%s': done", e->name);
   /* the sidecar is written only now, after extraction fully finished - Review Focus: never trust a stored
    * ETag for an extraction that didn't complete */
   {
