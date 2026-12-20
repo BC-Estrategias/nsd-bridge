@@ -5,24 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "trpack.h"
-
-static void trim_trailing(char *s) {
-  size_t l = strlen(s);
-  while (l && (s[l - 1] == '\n' || s[l - 1] == '\r' || s[l - 1] == ' ')) s[--l] = '\0';
-}
-
-static bool trimmed_equals(const char *text, const char *expect) {
-  char buf[32];
-  if (strlen(text) >= sizeof buf) return false;
-  snprintf(buf, sizeof buf, "%s", text);
-  trim_trailing(buf);
-  return !strcmp(buf, expect);
-}
-
-bool port_marker_active(const char *text) { return trimmed_equals(text, "ativo"); }
-bool port_extras_mandatory(const char *text) { return trimmed_equals(text, "sim"); }
-
 bool port_hex32_to_bytes(const char *hex64, uint8_t out[32]) {
   int i;
   if (strlen(hex64) != 64) return false;
@@ -35,61 +17,89 @@ bool port_hex32_to_bytes(const char *hex64, uint8_t out[32]) {
   return true;
 }
 
-static bool parse_file_ref_line(const char *value, port_file_ref *out) {
-  char name[64], hex[65];
-  unsigned long long size;
-  memset(out, 0, sizeof *out);
-  if (sscanf(value, "%63s %llu %64s", name, &size, hex) != 3) return false;
-  if (!port_hex32_to_bytes(hex, out->sha256)) return false;
-  snprintf(out->name, sizeof out->name, "%s", name);
-  out->size = (uint64_t)size;
-  out->has_sha256 = true;
-  return true;
-}
-
-bool port_parse_versao(const char *text, port_version *out) {
-  char buf[600];
-  char *line, *save = NULL;
-  bool have_version = false, have_cia = false;
-  memset(out, 0, sizeof *out);
-  snprintf(buf, sizeof buf, "%s", text);
-  for (line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-    char tmp[600];
-    char *eq;
-    snprintf(tmp, sizeof tmp, "%s", line);
-    trim_trailing(tmp);
-    eq = strchr(tmp, '=');
-    if (!eq) continue; /* unrecognized line: ignore, don't fail the whole parse */
-    *eq = '\0';
-    if (!strcmp(tmp, "versao")) {
-      if (strlen(eq + 1) >= sizeof out->version) return false;
-      snprintf(out->version, sizeof out->version, "%s", eq + 1);
-      have_version = true;
-    } else if (!strcmp(tmp, "cia")) {
-      if (!parse_file_ref_line(eq + 1, &out->cia)) return false; /* cia= is mandatory and must be well-formed */
-      have_cia = true;
-    } else if (!strcmp(tmp, "3dsx")) {
-      out->has_3dsx = parse_file_ref_line(eq + 1, &out->p3dsx);
-      /* a malformed 3dsx= line just leaves has_3dsx false; it does not fail the whole parse */
-    }
-  }
-  return have_version && have_cia;
-}
-
-int port_pick_version_folder(const char *const *names, const bool *valid, int count) {
-  int best = -1, i;
-  for (i = 0; i < count; i++) {
-    if (!valid[i]) continue;
-    if (best < 0 || tr_version_cmp(names[i], names[best]) > 0) best = i;
-  }
-  return best;
-}
-
-bool port_prefers_github(bool has_repositorio_md, bool has_any_version_folder) {
-  (void)has_any_version_folder;
-  return has_repositorio_md;
-}
-
 bool port_extras_up_to_date(const char *stored_etag, const char *fresh_etag) {
   return stored_etag[0] != '\0' && !strcmp(stored_etag, fresh_etag);
+}
+
+/* Finds a line that starts with "key:" (byte-exact, case-sensitive - the catalog's own field
+ * names) and copies its trimmed value into out. Trims leading spaces, and trailing spaces/\r (a
+ * markdown hard line break leaves two trailing spaces). Returns false if the key's line isn't
+ * found; out is left as an empty string either way it fails. */
+static bool find_field(const char *text, const char *key, char *out, size_t cap) {
+  size_t klen = strlen(key);
+  const char *p = text;
+  out[0] = '\0';
+  while (*p) {
+    const char *eol = strchr(p, '\n');
+    size_t linelen = eol ? (size_t)(eol - p) : strlen(p);
+    if (linelen > klen && !strncmp(p, key, klen) && p[klen] == ':') {
+      const char *v = p + klen + 1;
+      const char *end = eol ? eol : p + linelen;
+      size_t vlen;
+      while (v < end && *v == ' ') v++;
+      while (end > v && (end[-1] == ' ' || end[-1] == '\r')) end--;
+      vlen = (size_t)(end - v);
+      if (vlen >= cap) vlen = cap - 1;
+      memcpy(out, v, vlen);
+      out[vlen] = '\0';
+      return true;
+    }
+    p = eol ? eol + 1 : p + linelen;
+  }
+  return false;
+}
+
+/* One "|"-separated option segment, e.g. "[x]opcional" or "\[\]sim  " (brackets optionally
+ * backslash-escaped): true iff it has 'x'/'X' directly between the two brackets. */
+static bool option_checked(const char *seg, size_t len) {
+  char buf[32];
+  size_t i, n = 0;
+  const char *p;
+  for (i = 0; i < len && n + 1 < sizeof buf; i++)
+    if (seg[i] != '\\') buf[n++] = seg[i];
+  buf[n] = '\0';
+  p = buf;
+  while (*p == ' ') p++;
+  return p[0] == '[' && (p[1] == 'x' || p[1] == 'X') && p[2] == ']';
+}
+
+/* 0-based index of the checked option among value's "|"-separated options, or -1 if none is
+ * (or the field itself wasn't found, since find_field leaves value empty then). */
+static int checked_index(const char *value) {
+  const char *p = value;
+  int idx = 0;
+  while (*p) {
+    const char *bar = strchr(p, '|');
+    size_t seglen = bar ? (size_t)(bar - p) : strlen(p);
+    if (option_checked(p, seglen)) return idx;
+    p = bar ? bar + 1 : p + seglen;
+    idx++;
+  }
+  return -1;
+}
+
+bool port_parse_info(const char *text, port_info *out) {
+  char val[400];
+  memset(out, 0, sizeof *out);
+  out->release = PORT_RELEASE_OFF; /* safe default: an info.md we can't fully read never shows the port */
+  if (!find_field(text, "Equipe", out->team, sizeof out->team)) return false; /* not recognizable as an info.md at all */
+  find_field(text, "Vers\303\243o", out->version, sizeof out->version); /* "Versão" */
+  find_field(text, "Pasta", out->folder, sizeof out->folder);
+  find_field(text, "Conte\303\272do", out->content_desc, sizeof out->content_desc); /* "Conteúdo" */
+  if (find_field(text, "Arquivos", val, sizeof val)) {
+    int idx = checked_index(val); /* "opcional | sim | não" */
+    out->has_extras = (idx == 0 || idx == 1);
+    out->extras_mandatory = (idx == 1);
+  }
+  if (find_field(text, "Instala\303\247\303\243o", val, sizeof val)) { /* "Instalação" */
+    out->install_github = (checked_index(val) == 1); /* "cia | github" */
+  }
+  find_field(text, "Reposit\303\263rio", out->repo_url, sizeof out->repo_url); /* "Repositório" */
+  if (find_field(text, "3DS", val, sizeof val)) out->works_old3ds = (checked_index(val) == 0); /* "sim | não" */
+  if (find_field(text, "New 3DS", val, sizeof val)) out->works_new3ds = (checked_index(val) == 0);
+  if (find_field(text, "Libera\303\247\303\243o", val, sizeof val)) { /* "Liberação" */
+    int idx = checked_index(val); /* "teste | sim | não" */
+    out->release = idx == 0 ? PORT_RELEASE_TEST : idx == 1 ? PORT_RELEASE_PUBLIC : PORT_RELEASE_OFF;
+  }
+  return true;
 }

@@ -1,5 +1,12 @@
 # Ports — install feature design
 
+> **2026-12-20 note:** after this was implemented and tested on hardware, the user restructured
+> the live Nextcloud catalog to a different file scheme than the one this document describes below
+> (a single `info.md` per game instead of separate `3ds.md`/`new 3ds.md`/`equipe.md`/`repositório.md`
+> files and `vX.Y/versao.txt` version folders). The code was updated to match; this document was not
+> rewritten, since it's a record of the original design, not living documentation. `ports.h`'s own
+> doc comment and the CHANGELOG describe the format actually implemented.
+
 ## Intent / why
 
 NSD Bridge already has Translations and Mods, each a browse → confirm → install flow against a

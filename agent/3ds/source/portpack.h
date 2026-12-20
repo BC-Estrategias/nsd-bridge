@@ -1,41 +1,42 @@
 /* Pure parsing for the Ports catalog: no network, no console services, so it is unit-tested on the
- * host (agent/3ds/tests). The Nextcloud share's text files (ativo/inativo, sim/não, versao.txt)
- * are untrusted. */
+ * host (agent/3ds/tests). The Nextcloud share's info.md files are untrusted. */
 #ifndef PORTPACK_H
 #define PORTPACK_H
 
 #include <stdbool.h>
 #include <stdint.h>
 
-typedef struct {
-  char name[64];       /* e.g. "chrono-trigger-3ds.cia" */
-  uint64_t size;
-  uint8_t sha256[32];
-  bool has_sha256;
-} port_file_ref;
-
-typedef struct {
-  char version[16];        /* "0.2", from the "versao=" line */
-  port_file_ref cia;       /* from the "cia=" line */
-  port_file_ref p3dsx;     /* from the "3dsx=" line; size/has_sha256 are 0/false if absent */
-  bool has_3dsx;
-} port_version;
-
-bool port_marker_active(const char *text);         /* true iff, after trimming trailing \r\n and spaces, text is exactly "ativo" */
-bool port_extras_mandatory(const char *text);      /* true iff, after the same trim, text is exactly "sim" */
-bool port_parse_versao(const char *text, port_version *out);  /* parses versao.txt; false on a malformed/missing cia= line */
 bool port_hex32_to_bytes(const char *hex64, uint8_t out[32]); /* exactly 64 lowercase hex chars -> 32 bytes; false otherwise */
-
-/* names[i] is a vX.Y folder name, valid[i] says its versao.txt parsed successfully; returns the
- * index of the highest-numbered valid one via tr_version_cmp, or -1 if none are valid. */
-int port_pick_version_folder(const char *const *names, const bool *valid, int count);
-
-/* A port with both a repositório.md and version folders (shouldn't happen, but the real catalog
- * has already drifted from spec once) always uses the GitHub source; the version folders are
- * ignored, never merged with it. */
-bool port_prefers_github(bool has_repositorio_md, bool has_any_version_folder);
 
 /* An empty stored_etag means "never successfully extracted", so always re-download. */
 bool port_extras_up_to_date(const char *stored_etag, const char *fresh_etag);
+
+/* "Liberação:" in info.md: PORT_RELEASE_TEST only shows with the shared hidden-games mode on
+ * (the same L+Y toggle Translations uses), PORT_RELEASE_PUBLIC always shows, PORT_RELEASE_OFF
+ * never shows at all - also the safe default when the field is missing or unreadable. */
+typedef enum { PORT_RELEASE_TEST, PORT_RELEASE_PUBLIC, PORT_RELEASE_OFF } port_release;
+
+typedef struct {
+  char version[16];        /* "Versão:" - display only, no version comparison anymore */
+  char team[48];           /* "Equipe:" */
+  char folder[128];        /* "Pasta:" - the SD destination for the ROM and the extras zip, e.g. "/3ds/chrono-trigger-3ds" */
+  char content_desc[160];  /* "Conteúdo:" - shown as the optional-extras description */
+  bool has_extras;         /* "Arquivos:" opcional or sim (not não) */
+  bool extras_mandatory;   /* "Arquivos:" sim (not opcional); meaningless when !has_extras */
+  bool install_github;     /* "Instalação:" github (not cia) */
+  char repo_url[300];      /* "Repositório:" - only meaningful when install_github */
+  bool works_old3ds;       /* "3DS:" sim */
+  bool works_new3ds;       /* "New 3DS:" sim */
+  port_release release;    /* "Liberação:" */
+} port_info;
+
+/* Parses the checkbox-style info.md this catalog's games use: one "Key: value" line per field, a
+ * tri/bi-option value written as "[x]optionA | []optionB" (brackets optionally backslash-escaped
+ * the way some markdown editors save a hard line break, "x"/"X" marking the checked option, first
+ * match wins if more than one is checked). Missing or unreadable fields keep the safest default
+ * (no extras, neither console supported, release=OFF) so a broken info.md hides the port instead
+ * of mis-installing it. Returns false only when "Equipe:" is entirely missing - unrecognizable as
+ * an info.md at all. */
+bool port_parse_info(const char *text, port_info *out);
 
 #endif

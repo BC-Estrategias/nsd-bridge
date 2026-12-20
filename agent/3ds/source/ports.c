@@ -237,7 +237,7 @@ static int list_dir(const char *path) {
   return n;
 }
 
-/* Fetches a small text file whole (markers, equipe.md, versao.txt, ...). Empty string on failure. */
+/* Fetches a small text file whole (info.md, instrução.md, ...). Empty string on failure. */
 static bool fetch_text(const char *path, char *out, size_t cap) {
   buf b = {0, 0, 0, 65536, false};
   bool ok = http("GET", path, NULL, NULL, false, false, sink_buf, &b);
@@ -287,101 +287,88 @@ static bool fetch_root_etag(char *out, size_t cap) {
 static void clean_field(char *t) { for (; *t; t++) if (*t == '\t' || *t == '\n' || *t == '\r') *t = ' '; }
 
 /* ------------------------------------------------------------------------------------------------ catalog scan */
-/* Strict on purpose: only "v" followed by digits and dots (e.g. "v1.2"), nothing else - a name
- * like "v1.0 antigo" or "v1.0-beta" must never reach tr_version_cmp as a version folder. */
-static bool looks_like_version_folder(const char *name) {
-  const char *p = name;
-  bool saw_digit = false;
-  if (*p != 'v') return false;
-  for (p++; *p; p++) {
-    if (isdigit((unsigned char)*p)) saw_digit = true;
-    else if (*p != '.') return false;
-  }
-  return saw_digit;
+/* A "Pasta:" value this untrusted catalog can safely drive both a ROM-placement instruction and an
+ * extras-zip extraction into: confined under /3ds/, no "..", no trailing slash - never /luma,
+ * /Nintendo 3DS, or the SD root, matching the rest of this codebase's protected-zone rule. */
+static bool extras_dest_ok(const char *dest) {
+  size_t n = strlen(dest);
+  if (n < 6 || n > 100 || strncmp(dest, "/3ds/", 5) != 0) return false;
+  if (strstr(dest, "..")) return false;
+  return dest[n - 1] != '/';
 }
 
-static void scan_game(const char *game_path, const char *visible_name, bool hidden) {
-  static char p1[420], p2[420];
+static void scan_game(const char *game_path) {
+  static char p1[420], rel[420];
   static dav_entry top[ES_MAX];
+  static char info_text[2048];
+  static port_info info;
+  static port_entry e;
   int ntop, i;
-  char active3ds[16] = "", active_new3ds[16] = "";
-  bool has_repo = false, has_any_version = false;
-  char repo_text[400] = "";
-  char best_version_name[32] = "", best_cia_name[64] = "";
-  bool have_valid_version = false;
-  port_entry e;
+  char cia_name[96] = "", extras_name[96] = "";
+  bool have_instr = false;
+
+  info_text[0] = '\0';
 
   ntop = list_dir(game_path);
   if (ntop < 0) { net_fail("listing a port"); return; }
   if (ntop > ES_MAX) ntop = ES_MAX;
   memcpy(top, g_es, sizeof top[0] * (size_t)ntop);
 
-  memset(&e, 0, sizeof e);
-  snprintf(e.name, sizeof e.name, "%s", visible_name);
-  e.hidden = hidden;
-
   for (i = 0; i < ntop; i++) {
-    if (top[i].is_dir) {
-      if (!strcmp(top[i].name, "arquivos extras")) {
-        char obr[16] = "";
-        snprintf(p1, sizeof p1, "%s/arquivos extras/obrigatorio.md", game_path);
-        fetch_text(p1, obr, sizeof obr);
-        snprintf(p1, sizeof p1, "%s/arquivos extras/pacote.md", game_path);
-        fetch_text(p1, e.extras_desc, sizeof e.extras_desc);
-        trim_newline(e.extras_desc);
-        clean_field(e.extras_desc); /* goes into the tab-delimited cache file - a stray tab/newline would corrupt it */
-        e.has_extras = true;
-        e.extras_mandatory = port_extras_mandatory(obr);
-        snprintf(e.extras_path, sizeof e.extras_path, "%s/arquivos extras/pacote.zip", game_path);
-      } else if (looks_like_version_folder(top[i].name)) {
-        has_any_version = true;
-        snprintf(p1, sizeof p1, "%s/%s/versao.txt", game_path, top[i].name);
-        {
-          char vtext[600] = "";
-          port_version pv;
-          if (fetch_text(p1, vtext, sizeof vtext) && port_parse_versao(vtext, &pv)) {
-            if (!have_valid_version || tr_version_cmp(top[i].name, best_version_name) > 0) {
-              snprintf(best_version_name, sizeof best_version_name, "%s", top[i].name);
-              snprintf(best_cia_name, sizeof best_cia_name, "%s", pv.cia.name);
-              have_valid_version = true;
-              snprintf(e.version, sizeof e.version, "%s", pv.version);
-              e.has_sha256 = pv.cia.has_sha256;
-              memcpy(e.sha256, pv.cia.sha256, sizeof e.sha256);
-            }
-          }
-          /* a malformed versao.txt just means this folder is skipped - Review Focus: fall back to the next-highest valid one */
-        }
-      }
-    } else {
-      if (!strcmp(top[i].name, "repositório.md")) { snprintf(p1, sizeof p1, "%s/repositório.md", game_path); fetch_text(p1, repo_text, sizeof repo_text); has_repo = true; }
-      else if (!strcmp(top[i].name, "3ds.md")) { snprintf(p1, sizeof p1, "%s/3ds.md", game_path); fetch_text(p1, active3ds, sizeof active3ds); }
-      else if (!strcmp(top[i].name, "new 3ds.md")) { snprintf(p1, sizeof p1, "%s/new 3ds.md", game_path); fetch_text(p1, active_new3ds, sizeof active_new3ds); }
-      else if (!strcmp(top[i].name, "equipe.md")) { snprintf(p1, sizeof p1, "%s/equipe.md", game_path); fetch_text(p1, e.team, sizeof e.team); trim_newline(e.team); clean_field(e.team); }
-      else if (!strcmp(top[i].name, "instrução.md")) { snprintf(e.instr_path, sizeof e.instr_path, "%s/instrução.md", game_path); }
+    const char *dot;
+    if (top[i].is_dir) continue; /* this catalog's games keep every file loose in the game folder */
+    if (!strcmp(top[i].name, "info.md")) {
+      snprintf(p1, sizeof p1, "%s/info.md", game_path);
+      fetch_text(p1, info_text, sizeof info_text);
+    } else if (!strcmp(top[i].name, "instrução.md")) {
+      have_instr = true;
+    } else if ((dot = strrchr(top[i].name, '.')) != NULL && !strcasecmp(dot, ".cia") && !cia_name[0]) {
+      snprintf(cia_name, sizeof cia_name, "%s", top[i].name);
+    } else if ((dot = strrchr(top[i].name, '.')) != NULL && !strcasecmp(dot, ".zip") && !extras_name[0]) {
+      snprintf(extras_name, sizeof extras_name, "%s", top[i].name);
     }
   }
 
-  if (port_prefers_github(has_repo, has_any_version)) {
-    /* the repositório.md line is "<url>" or <url>; port_parse_versao/port_hex32_to_bytes don't apply here */
-    char *lt, *gt;
-    trim_newline(repo_text);
-    lt = strchr(repo_text, '<');
-    gt = strrchr(repo_text, '>');
+  if (!port_parse_info(info_text, &info)) return;             /* no readable info.md at all: nothing to show */
+  if (info.release == PORT_RELEASE_OFF) return;                /* deliberately turned off */
+  if (info.release == PORT_RELEASE_TEST && !tr_hidden_mode_get()) return; /* the shared L+Y toggle Translations also uses */
+  if (!(device_is_new3ds() ? info.works_new3ds : info.works_old3ds)) return;
+
+  memset(&e, 0, sizeof e);
+  snprintf(e.name, sizeof e.name, "%s", game_path);
+  e.hidden = (info.release == PORT_RELEASE_TEST);
+  snprintf(e.team, sizeof e.team, "%s", info.team);
+  clean_field(e.team); /* goes into the tab-delimited cache file - a stray tab/newline would corrupt it */
+  snprintf(e.version, sizeof e.version, "%s", info.version);
+
+  if (info.install_github) {
+    char repo[300], *lt, *gt;
+    snprintf(repo, sizeof repo, "%s", info.repo_url);
+    lt = strchr(repo, '<');
+    gt = strrchr(repo, '>');
     if (lt && gt && gt > lt) { *gt = '\0'; snprintf(e.cia_url, sizeof e.cia_url, "%s", lt + 1); }
-    else snprintf(e.cia_url, sizeof e.cia_url, "%s", repo_text);
+    else snprintf(e.cia_url, sizeof e.cia_url, "%s", repo);
     e.from_github = true;
-    snprintf(e.version, sizeof e.version, "latest");
-    e.has_sha256 = false;
-  } else if (have_valid_version) {
-    snprintf(p2, sizeof p2, "%s/%s/%s", game_path, best_version_name, best_cia_name);
-    if (!webdav_url_with_token(p2, e.cia_url, sizeof e.cia_url)) return;
+  } else if (cia_name[0]) {
+    snprintf(rel, sizeof rel, "%s/%s", game_path, cia_name);
+    if (!webdav_url_with_token(rel, e.cia_url, sizeof e.cia_url)) return;
   } else {
-    return; /* neither a usable GitHub source nor a usable Nextcloud version: nothing to install, skip this port */
+    return; /* neither a GitHub URL nor a loose .cia file: nothing to install, skip this port */
   }
 
-  trim_newline(active3ds);
-  trim_newline(active_new3ds);
-  if (!(device_is_new3ds() ? port_marker_active(active_new3ds) : port_marker_active(active3ds))) return;
+  if (extras_name[0] && info.has_extras && extras_dest_ok(info.folder)) {
+    e.has_extras = true;
+    e.extras_mandatory = info.extras_mandatory;
+    snprintf(e.extras_path, sizeof e.extras_path, "%s/%s", game_path, extras_name);
+    snprintf(e.extras_dest, sizeof e.extras_dest, "%s", info.folder);
+    snprintf(e.extras_desc, sizeof e.extras_desc, "%s", info.content_desc);
+    clean_field(e.extras_desc);
+  }
+  /* else: info.md asked for extras but the folder has no .zip, or "Pasta:" isn't a safe /3ds/
+   * destination - never advertise extras the install can't safely do; the .cia install itself
+   * still proceeds. */
+
+  if (have_instr) snprintf(e.instr_path, sizeof e.instr_path, "%s/instrução.md", game_path);
 
   if (g_np < PORTS_MAX) g_ports[g_np++] = e;
 }
@@ -396,8 +383,7 @@ static void scan_catalog(void) {
   memcpy(root, g_es, sizeof root[0] * (size_t)nroot);
   for (g = 0; g < nroot && !cancelled(); g++) {
     if (!root[g].is_dir) continue;
-    if (tr_name_hidden(root[g].name) && !tr_hidden_mode_get()) continue;
-    scan_game(root[g].name, tr_visible_name(root[g].name), tr_name_hidden(root[g].name));
+    scan_game(root[g].name); /* "Liberação:" inside info.md decides visibility now, not an X prefix on the folder name */
   }
 }
 
@@ -417,9 +403,10 @@ static void save_cache(void) {
     const port_entry *e = &g_ports[i];
     char hex[65] = "";
     if (e->has_sha256) { int j; for (j = 0; j < 32; j++) snprintf(hex + j * 2, 3, "%02x", e->sha256[j]); }
-    fprintf(f, "%s\t%d\t%s\t%s\t%d\t%s\t%d\t%s\t%d\t%s\t%d\t%s\t%s\n",
+    fprintf(f, "%s\t%d\t%s\t%s\t%d\t%s\t%d\t%s\t%d\t%s\t%d\t%s\t%s\t%s\n",
             e->name, e->hidden, e->team, e->version, e->from_github, e->cia_url,
-            e->has_sha256, hex, e->has_extras, e->extras_path, e->extras_mandatory, e->extras_desc, e->instr_path);
+            e->has_sha256, hex, e->has_extras, e->extras_path, e->extras_mandatory, e->extras_desc,
+            e->extras_dest, e->instr_path);
   }
   fclose(f);
 }
@@ -445,19 +432,19 @@ static bool load_cache(void) {
     }
   }
   while (ok && g_np < PORTS_MAX && fgets(line, sizeof line, f)) {
-    char *fields[13], *p = line;
+    char *fields[14], *p = line;
     int nf = 0;
     port_entry e;
     size_t l = strlen(line);
     while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
-    while (nf < 13) {
+    while (nf < 14) {
       char *t = strchr(p, '\t');
       fields[nf++] = p;
       if (!t) break;
       *t = '\0';
       p = t + 1;
     }
-    if (nf < 13) continue; /* a malformed/truncated line: skip it, keep the rest of the cache */
+    if (nf < 14) continue; /* a malformed/truncated line: skip it, keep the rest of the cache */
     memset(&e, 0, sizeof e);
     snprintf(e.name, sizeof e.name, "%s", fields[0]);
     e.hidden = atoi(fields[1]) != 0;
@@ -470,7 +457,8 @@ static bool load_cache(void) {
     snprintf(e.extras_path, sizeof e.extras_path, "%s", fields[9]);
     e.extras_mandatory = atoi(fields[10]) != 0;
     snprintf(e.extras_desc, sizeof e.extras_desc, "%s", fields[11]);
-    snprintf(e.instr_path, sizeof e.instr_path, "%s", fields[12]);
+    snprintf(e.extras_dest, sizeof e.extras_dest, "%s", fields[12]);
+    snprintf(e.instr_path, sizeof e.instr_path, "%s", fields[13]);
     g_ports[g_np++] = e;
   }
   fclose(f);
@@ -479,7 +467,7 @@ static bool load_cache(void) {
 }
 
 /* ------------------------------------------------------------------------------------------------ worker thread */
-/* ------------------------------------------------------------------------------------------------ extras (arquivos extras/pacote.zip) */
+/* ------------------------------------------------------------------------------------------------ extras (a loose .zip in the game folder) */
 #define EXTRAS_DIR "sdmc:/3ds/nintendo-dev-agent/cache"
 #define ZBUF (32u * 1024u)
 
@@ -521,9 +509,12 @@ static size_t sink_file(char *ptr, size_t a, size_t b, void *ud) {
   return n;
 }
 
-/* Downloads the whole zip to a temp file, then extracts entries under "3ds/" (no ".." component)
- * straight onto the SD card. Returns false on any failure, leaving no sidecar (so it retries). */
-static bool extras_download_and_extract(const char *zip_path) {
+/* Downloads the whole zip to a temp file, then extracts every entry under dest_folder (info.md's
+ * "Pasta:" line, e.g. "/3ds/chrono-trigger-3ds" - already checked by extras_dest_ok() at scan
+ * time, re-checked here too since this is what actually writes to the SD card) straight onto the
+ * SD card. Entries are flat/relative to dest_folder, not self-prefixed with it. Returns false on
+ * any failure, leaving no sidecar (so it retries). */
+static bool extras_download_and_extract(const char *zip_path, const char *dest_folder) {
   static char tmp[320];
   FILE *zf;
   uint8_t *tail = NULL, *cd = NULL, *in = NULL, *out = NULL;
@@ -532,7 +523,7 @@ static bool extras_download_and_extract(const char *zip_path) {
   struct stat sb;
   bool ok = false;
 
-  snprintf(tmp, sizeof tmp, EXTRAS_DIR "/pacote.zip.tmp");
+  snprintf(tmp, sizeof tmp, EXTRAS_DIR "/extras.zip.tmp");
   mkdir(EXTRAS_DIR, 0777);
   set_extras_state(PRT_EXTRAS_DOWNLOADING);
   {
@@ -559,10 +550,11 @@ static bool extras_download_and_extract(const char *zip_path) {
   out = malloc(ZBUF);
   if (!in || !out) goto done;
 
+  if (!extras_dest_ok(dest_folder)) goto done;
   {
     tzip_ent e;
     int r;
-    static char rel[400], dst[420], wtmp[440];
+    static char rel[400], full_rel[440], dst[460], wtmp[480];
     while ((r = tzip_next(cd, cdsize, &pos, &e)) == TZIP_ENTRY) {
       FILE *wf;
       uint8_t lh[30];
@@ -579,10 +571,13 @@ static bool extras_download_and_extract(const char *zip_path) {
       if (!strncmp(rel, "__MACOSX/", 9)) continue;
       base = strrchr(rel, '/'); base = base ? base + 1 : rel;
       if (tr_skip_name(base)) continue; /* .DS_Store, Thumbs.db, AppleDouble ._x, ... */
-      if (strncmp(rel, "3ds/", 4) != 0 || !tr_path_ok(rel)) goto done; /* path-safety: only under 3ds/, never ".." */
-      slash = strrchr(rel, '/');
-      if (slash) { char dirrel[400]; snprintf(dirrel, sizeof dirrel, "%.*s", (int)(slash - rel), rel); extras_mkdir_p(dirrel); }
-      snprintf(dst, sizeof dst, "sdmc:/%s", rel);
+      /* dest_folder always starts with "/3ds/" (extras_dest_ok), so dest_folder+1 has no leading
+       * slash, matching what tr_path_ok() and extras_mkdir_p() expect. */
+      snprintf(full_rel, sizeof full_rel, "%s/%s", dest_folder + 1, rel);
+      if (!tr_path_ok(full_rel)) goto done; /* path-safety: no absolute entries, never ".." */
+      slash = strrchr(full_rel, '/');
+      if (slash) { char dirrel[440]; snprintf(dirrel, sizeof dirrel, "%.*s", (int)(slash - full_rel), full_rel); extras_mkdir_p(dirrel); }
+      snprintf(dst, sizeof dst, "sdmc:/%s", full_rel);
       snprintf(wtmp, sizeof wtmp, "%s.nsdtmp", dst);
       wf = fopen(wtmp, "wb");
       if (!wf) goto done;
@@ -681,7 +676,7 @@ static void run_extras_job(void) {
   trim_newline(stored_etag);
   if (!fetch_etag(e->extras_path, fresh_etag, sizeof fresh_etag)) { set_extras_state(PRT_EXTRAS_ERROR); return; }
   if (port_extras_up_to_date(stored_etag, fresh_etag)) { set_extras_state(PRT_EXTRAS_DONE); return; }
-  if (!extras_download_and_extract(e->extras_path)) { set_extras_state(PRT_EXTRAS_ERROR); return; }
+  if (!extras_download_and_extract(e->extras_path, e->extras_dest)) { set_extras_state(PRT_EXTRAS_ERROR); return; }
   /* the sidecar is written only now, after extraction fully finished - Review Focus: never trust a stored
    * ETag for an extraction that didn't complete */
   {

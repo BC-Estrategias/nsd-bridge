@@ -48,7 +48,7 @@ if [ "${1:-}" = "--3ds" ]; then
   # the Translations logic: WebDAV answer, pack names, safe paths, pacote.json (pure C), also under ASan/UBSan
   cc -Wall -Wextra -I agent/3ds/source agent/3ds/tests/trpack_test.c agent/3ds/source/trpack.c -o build/trpack_test && ./build/trpack_test
   cc -g -fsanitize=address,undefined -fno-sanitize-recover=all -I agent/3ds/source agent/3ds/tests/trpack_test.c agent/3ds/source/trpack.c -o build/trpack_test_asan 2>/dev/null && ./build/trpack_test_asan
-  # the Ports logic: ativo/sim markers, versao.txt, hex sha256, version-folder picking (pure C), also under ASan/UBSan
+  # the Ports logic: info.md checkbox fields, hex sha256 (pure C), also under ASan/UBSan
   cc -Wall -Wextra -I agent/3ds/source agent/3ds/tests/portpack_test.c agent/3ds/source/portpack.c agent/3ds/source/trpack.c -o build/portpack_test && ./build/portpack_test
   cc -g -fsanitize=address,undefined -fno-sanitize-recover=all -I agent/3ds/source agent/3ds/tests/portpack_test.c agent/3ds/source/portpack.c agent/3ds/source/trpack.c -o build/portpack_test_asan 2>/dev/null && ./build/portpack_test_asan
   cc -Wall -Wextra -I agent/3ds/source agent/3ds/tests/tzip_test.c agent/3ds/source/tzip.c -lz -o build/tzip_test && ./build/tzip_test
