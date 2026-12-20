@@ -115,6 +115,7 @@ static long g_http_code;
 static char g_resp_etag[96];
 static bool g_capture;
 static long g_resp_status;
+static uint64_t g_resp_clen; /* Content-Length, when on_header() is asked to capture (0 if absent/unknown) */
 
 static const char PROPFIND_BODY[] =
     "<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/><d:getcontentlength/></d:prop></d:propfind>";
@@ -130,6 +131,8 @@ static size_t on_header(char *p, size_t a, size_t b, void *ud) {
     l = n - (size_t)(v - p);
     while (l && (v[l - 1] == '\r' || v[l - 1] == '\n' || v[l - 1] == ' ')) l--;
     if (l && l < sizeof g_resp_etag) { memcpy(g_resp_etag, v, l); g_resp_etag[l] = '\0'; }
+  } else if (n > 16 && !strncasecmp(p, "Content-Length:", 15)) {
+    g_resp_clen = (uint64_t)strtoull(p + 15, NULL, 10);
   }
   return n;
 }
@@ -182,6 +185,7 @@ static bool http(const char *method, const char *path, const char *depth, const 
   if (g_capture) {
     g_resp_status = 0;
     g_resp_etag[0] = '\0';
+    g_resp_clen = 0;
     curl_easy_setopt(g_c, CURLOPT_HEADERFUNCTION, on_header);
   }
   if (hdr) curl_easy_setopt(g_c, CURLOPT_HTTPHEADER, hdr);
@@ -252,12 +256,14 @@ static void trim_newline(char *s) {
   while (l && (s[l - 1] == '\n' || s[l - 1] == '\r' || s[l - 1] == ' ')) s[--l] = '\0';
 }
 
-/* A HEAD-equivalent: a GET whose body we discard, keeping only the ETag header. */
+/* A HEAD-equivalent: a GET whose body we discard, keeping only the response headers. */
 static size_t sink_discard(char *ptr, size_t a, size_t b, void *ud) { (void)ptr; (void)ud; return a * b; }
-static bool fetch_etag(const char *path, char *out, size_t cap) {
+/* out_size may be NULL; *out_size is 0 when the server didn't send a Content-Length. */
+static bool fetch_etag(const char *path, char *out, size_t cap, uint64_t *out_size) {
   bool ok = http("HEAD", path, NULL, NULL, true, true, sink_discard, NULL);
   if (ok) snprintf(out, cap, "%s", g_resp_etag);
   else out[0] = '\0';
+  if (out_size) *out_size = ok ? g_resp_clen : 0;
   return ok;
 }
 
@@ -481,6 +487,7 @@ static void extras_sidecar_path(const char *name, char *out, size_t cap) {
 }
 
 static void set_extras_state(prt_extras_state s) { LightLock_Lock(&g_lock); g_st.extras_state = s; touch(); LightLock_Unlock(&g_lock); }
+static void set_extras_progress(uint64_t done, uint64_t total) { LightLock_Lock(&g_lock); g_st.extras_done = done; g_st.extras_total = total; touch(); LightLock_Unlock(&g_lock); }
 
 static bool extras_mkdir_p(const char *rel_dir) {
   static char path[340];
@@ -497,8 +504,9 @@ static bool extras_mkdir_p(const char *rel_dir) {
 }
 
 /* Streams straight to the open temp file instead of buffering the whole body in RAM - a large
- * extras package could otherwise exceed a 3DS's total memory before a single byte reaches disk. */
-typedef struct { FILE *f; uint64_t got, max; bool over; } file_sink;
+ * extras package could otherwise exceed a 3DS's total memory before a single byte reaches disk.
+ * total is the expected size for progress reporting only (0 if unknown); it never gates anything. */
+typedef struct { FILE *f; uint64_t got, max, total; bool over; } file_sink;
 static size_t sink_file(char *ptr, size_t a, size_t b, void *ud) {
   file_sink *x = ud;
   size_t n = a * b;
@@ -506,6 +514,7 @@ static size_t sink_file(char *ptr, size_t a, size_t b, void *ud) {
   if (x->got + n > x->max) { x->over = true; return 0; }
   if (fwrite(ptr, 1, n, x->f) != n) return 0;
   x->got += n;
+  set_extras_progress(x->got, x->total);
   return n;
 }
 
@@ -513,8 +522,9 @@ static size_t sink_file(char *ptr, size_t a, size_t b, void *ud) {
  * "Pasta:" line, e.g. "/3ds/chrono-trigger-3ds" - already checked by extras_dest_ok() at scan
  * time, re-checked here too since this is what actually writes to the SD card) straight onto the
  * SD card. Entries are flat/relative to dest_folder, not self-prefixed with it. Returns false on
- * any failure, leaving no sidecar (so it retries). */
-static bool extras_download_and_extract(const char *zip_path, const char *dest_folder) {
+ * any failure, leaving no sidecar (so it retries). known_size is the zip's Content-Length for
+ * progress reporting (0 if the server didn't report one - the UI just shows bytes, no percent). */
+static bool extras_download_and_extract(const char *zip_path, const char *dest_folder, uint64_t known_size) {
   static char tmp[320];
   FILE *zf;
   uint8_t *tail = NULL, *cd = NULL, *in = NULL, *out = NULL;
@@ -528,7 +538,7 @@ static bool extras_download_and_extract(const char *zip_path, const char *dest_f
   set_extras_state(PRT_EXTRAS_DOWNLOADING);
   {
     FILE *f = fopen(tmp, "wb");
-    file_sink fs = {NULL, 0, 2048ull * 1024u * 1024u, false}; /* a sane upper bound on SD writes, not a RAM limit (streamed straight to disk); the catalog's own extras.zip already passed 512 MiB once */
+    file_sink fs = {NULL, 0, 2048ull * 1024u * 1024u, known_size, false}; /* the 2 GiB cap is a sane upper bound on SD writes, not a RAM limit (streamed straight to disk); the catalog's own extras.zip already passed 512 MiB once */
     bool got;
     if (!f) return false;
     fs.f = f;
@@ -544,6 +554,7 @@ static bool extras_download_and_extract(const char *zip_path, const char *dest_f
   }
 
   set_extras_state(PRT_EXTRAS_EXTRACTING);
+  set_extras_progress(0, 0); /* the download's byte count no longer applies once extraction starts */
   zf = fopen(tmp, "rb");
   if (!zf || stat(tmp, &sb) != 0) goto done;
   tn = (size_t)sb.st_size < 65557u ? (size_t)sb.st_size : 65557u;
@@ -649,10 +660,12 @@ static int g_install_index = -1;
 static void run_extras_job(void) {
   const port_entry *e = port_at(g_install_index);
   char sidecar[360], stored_etag[96] = "", fresh_etag[96] = "";
+  uint64_t zip_size = 0;
   int stall_polls = 0;
   uint64_t last_done = 0;
   if (!e) { set_extras_state(PRT_EXTRAS_ERROR); return; }
   set_extras_state(PRT_EXTRAS_CHECKING);
+  set_extras_progress(0, 0);
   for (;;) {
     ins_status is;
     installer_get(&is);
@@ -681,10 +694,10 @@ static void run_extras_job(void) {
   slurp(sidecar, stored_etag, sizeof stored_etag);
   trim_newline(stored_etag);
   alog("Ports: extras for '%s': checking %s", e->name, e->extras_path);
-  if (!fetch_etag(e->extras_path, fresh_etag, sizeof fresh_etag)) { alog("Ports: extras for '%s': could not read the zip's etag", e->name); set_extras_state(PRT_EXTRAS_ERROR); return; }
+  if (!fetch_etag(e->extras_path, fresh_etag, sizeof fresh_etag, &zip_size)) { alog("Ports: extras for '%s': could not read the zip's etag", e->name); set_extras_state(PRT_EXTRAS_ERROR); return; }
   if (port_extras_up_to_date(stored_etag, fresh_etag)) { alog("Ports: extras for '%s': already up to date (etag unchanged), skipping the download", e->name); set_extras_state(PRT_EXTRAS_DONE); return; }
-  alog("Ports: extras for '%s': downloading and extracting into %s", e->name, e->extras_dest);
-  if (!extras_download_and_extract(e->extras_path, e->extras_dest)) { alog("Ports: extras for '%s': download/extraction failed", e->name); set_extras_state(PRT_EXTRAS_ERROR); return; }
+  alog("Ports: extras for '%s': downloading %llu bytes and extracting into %s", e->name, (unsigned long long)zip_size, e->extras_dest);
+  if (!extras_download_and_extract(e->extras_path, e->extras_dest, zip_size)) { alog("Ports: extras for '%s': download/extraction failed", e->name); set_extras_state(PRT_EXTRAS_ERROR); return; }
   alog("Ports: extras for '%s': done", e->name);
   /* the sidecar is written only now, after extraction fully finished - Review Focus: never trust a stored
    * ETag for an extraction that didn't complete */

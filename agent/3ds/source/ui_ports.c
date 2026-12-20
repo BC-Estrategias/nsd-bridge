@@ -172,7 +172,24 @@ void uiports_draw(const ui_model *m) {
   /* ---- the list ---- */
   if (s.extras_state != PRT_EXTRAS_NONE && s.extras_state != PRT_EXTRAS_DONE) {
     const port_entry *active = port_at(s.active_index);
-    ui_text(12, 40, 0.45f, s.extras_state == PRT_EXTRAS_ERROR ? COL_RED : COL_YELLOW, 0, "%s", extras_status_text(s.extras_state));
+    if (s.extras_state == PRT_EXTRAS_DOWNLOADING && (s.extras_done || s.extras_total)) {
+      /* a slow home network can make this phase take a long time (see the ETag check above the
+       * download starting it only once) - a bare "Downloading..." with no number left the user
+       * unable to tell a stalled transfer from a slow one. */
+      char buf[80];
+      double done_mb = (double)s.extras_done / (1024.0 * 1024.0);
+      if (s.extras_total > 0) {
+        unsigned pct = (unsigned)((double)s.extras_done * 100.0 / (double)s.extras_total);
+        double total_mb = (double)s.extras_total / (1024.0 * 1024.0);
+        if (pct > 100) pct = 100;
+        snprintf(buf, sizeof buf, "%s %u%% (%.0f/%.0f MB)", extras_status_text(s.extras_state), pct, done_mb, total_mb);
+      } else {
+        snprintf(buf, sizeof buf, "%s (%.0f MB)", extras_status_text(s.extras_state), done_mb);
+      }
+      ui_text(12, 40, 0.45f, COL_YELLOW, 0, "%s", buf);
+    } else {
+      ui_text(12, 40, 0.45f, s.extras_state == PRT_EXTRAS_ERROR ? COL_RED : COL_YELLOW, 0, "%s", extras_status_text(s.extras_state));
+    }
     if (active) ui_text(12, 60, 0.4f, COL_DIM, 0, "%.40s", active->name);
   } else if (n == 0) {
     ui_text(200, 110, 0.5f, COL_DIM, UI_CENTER, "%s", s.state == PRT_LISTING ? UI_T("Reading the catalog...", "Lendo o catálogo...") : UI_T("No ports here (Y: refresh).", "Nenhum port aqui (Y: atualizar)."));

@@ -37,6 +37,8 @@ typedef struct {
   unsigned revision;      /* bumps on every change: the UI redraws when it moves */
   int active_index;       /* port_at() index of the install in progress, -1 if none */
   prt_extras_state extras_state;
+  uint64_t extras_done;   /* bytes of the extras zip downloaded so far; valid only while PRT_EXTRAS_DOWNLOADING */
+  uint64_t extras_total;  /* the zip's Content-Length, 0 if the server didn't report one (no percentage then) */
 } prt_status;
 
 void port_init(void);
