@@ -256,8 +256,10 @@ void uii_flow_draw(const ui_model *m) {
   ui_text(8, 3, 0.6f, COL_CYAN, 0, "%s", UI_T("Installer", "Instalador"));
   ui_text(392, 5, 0.45f, COL_DIM, UI_RIGHT, "%s", s->is_url ? UI_T("from a URL", "de uma URL") : UI_T("from the SD card", "do cartão SD"));
   ui_battery(276, 5, m->battery, m->charging, m->adapter);
-  if (s->is_url) ui_text(12, y, 0.5f, COL_WHITE, 0, "%.60s", s->host);
-  else ui_text(12, y, 0.42f, COL_WHITE, 0, "%.64s", s->source);
+  /* a URL install never names its source host or link here - the top screen already
+   * says "from a URL" at the top right, and the private catalog's domain is not
+   * something to show on screen during any install. */
+  if (!s->is_url) ui_text(12, y, 0.42f, COL_WHITE, 0, "%.64s", s->source);
   y += 22;
   if (s->state == INS_PROBING) {
     ui_text(200, 110, 0.6f, COL_YELLOW, UI_CENTER, "%s", UI_T("Checking the file...", "Verificando o arquivo..."));

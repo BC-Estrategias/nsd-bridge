@@ -1304,8 +1304,6 @@ done:
 }
 
 static bool begin(const char *src, bool is_url, const uint8_t *sha256, const uint8_t *seed) {
-  const char *h;
-  size_t i;
   s32 prio = 0x30;
   if (!g_init || installer_busy() || updater_busy() || tr_busy() || aurora_busy() || src_busy() || port_busy()) return false;
   if (g_worker) { threadJoin(g_worker, UINT64_MAX); threadFree(g_worker); g_worker = NULL; }
@@ -1323,13 +1321,12 @@ static bool begin(const char *src, bool is_url, const uint8_t *sha256, const uin
   memset(&g_st, 0, sizeof g_st);
   g_st.state = INS_PROBING;
   g_st.is_url = is_url;
+  /* g_st.source keeps the full URL for a URL install, but the UI must never draw it:
+   * the install screen used to show just the domain, which still named the private
+   * Nextcloud catalog host on the top screen for every URL-based install (Ports,
+   * Sources, QR, manual URL) - removed instead of trimmed, so there is no leftover
+   * field to accidentally wire into a future screen. */
   snprintf(g_st.source, sizeof g_st.source, "%s", src);
-  h = is_url ? strstr(src, "://") : NULL;
-  if (h) {
-    h += 3;
-    for (i = 0; i + 1 < sizeof g_st.host && h[i] && h[i] != '/' && h[i] != '?'; i++) g_st.host[i] = h[i];
-    g_st.host[i] = '\0';
-  }
   touch();
   LightLock_Unlock(&g_lock);
   __atomic_store_n(&g_busy, true, __ATOMIC_RELEASE);

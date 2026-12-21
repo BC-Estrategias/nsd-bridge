@@ -24,8 +24,7 @@ typedef struct {
   ins_state state;
   unsigned revision;      /* bumps on every change: the UI redraws when it moves */
   int is_url;
-  char source[200];       /* the file path, or the URL */
-  char host[64];          /* URL: the domain to show the owner */
+  char source[200];       /* the file path, or the URL - never shown on screen for a URL install */
   cia_info info;
   int has_info;
   int replaces;           /* the title is already installed */
