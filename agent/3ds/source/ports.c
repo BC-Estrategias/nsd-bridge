@@ -788,6 +788,9 @@ static bool extras_sync_folder(const char *extras_root, const char *dest_folder)
   }
   if (cancelled()) return false;
 
+  /* the listing + per-file HEAD pre-check above stays PRT_EXTRAS_CHECKING (set by the caller) -
+   * only now does real byte movement start, so only now does the UI's percent/MB readout apply. */
+  set_extras_state(PRT_EXTRAS_DOWNLOADING);
   set_extras_progress(0, total_bytes);
   for (i = 0; i < nfiles && !cancelled(); i++) {
     if (!needs[i]) continue;
