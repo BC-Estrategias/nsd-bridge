@@ -311,7 +311,7 @@ static void scan_game(const char *game_path) {
   static port_entry e;
   int ntop, i;
   char cia_name[96] = "", extras_name[96] = "";
-  bool have_instr = false;
+  bool have_instr = false, extras_is_folder = false;
 
   info_text[0] = '\0';
 
@@ -322,7 +322,13 @@ static void scan_game(const char *game_path) {
 
   for (i = 0; i < ntop; i++) {
     const char *dot;
-    if (top[i].is_dir) continue; /* this catalog's games keep every file loose in the game folder */
+    if (top[i].is_dir) {
+      /* a loose "extras" subfolder is the newer, faster extras format (synced file-by-file,
+       * no zip round-trip); a loose .zip (below) still wins if a game folder somehow has
+       * both, so a mid-migration catalog never gets ambiguous. */
+      if (!strcmp(top[i].name, "extras")) extras_is_folder = true;
+      continue;
+    }
     if (!strcmp(top[i].name, "info.md")) {
       snprintf(p1, sizeof p1, "%s/info.md", game_path);
       fetch_text(p1, info_text, sizeof info_text);
@@ -362,17 +368,18 @@ static void scan_game(const char *game_path) {
     return; /* neither a GitHub URL nor a loose .cia file: nothing to install, skip this port */
   }
 
-  if (extras_name[0] && info.has_extras && extras_dest_ok(info.folder)) {
+  if ((extras_name[0] || extras_is_folder) && info.has_extras && extras_dest_ok(info.folder)) {
     e.has_extras = true;
     e.extras_mandatory = info.extras_mandatory;
-    snprintf(e.extras_path, sizeof e.extras_path, "%s/%s", game_path, extras_name);
+    if (extras_name[0]) snprintf(e.extras_path, sizeof e.extras_path, "%s/%s", game_path, extras_name);
+    else snprintf(e.extras_path, sizeof e.extras_path, "%s/extras", game_path);
     snprintf(e.extras_dest, sizeof e.extras_dest, "%s", info.folder);
     snprintf(e.extras_desc, sizeof e.extras_desc, "%s", info.content_desc);
     clean_field(e.extras_desc);
   }
-  /* else: info.md asked for extras but the folder has no .zip, or "Pasta:" isn't a safe /3ds/
-   * destination - never advertise extras the install can't safely do; the .cia install itself
-   * still proceeds. */
+  /* else: info.md asked for extras but the folder has neither a .zip nor an "extras" subfolder,
+   * or "Pasta:" isn't a safe /3ds/ destination - never advertise extras the install can't safely
+   * do; the .cia install itself still proceeds. */
 
   if (have_instr) snprintf(e.instr_path, sizeof e.instr_path, "%s/instrução.md", game_path);
 
@@ -657,6 +664,153 @@ done:
   return ok;
 }
 
+/* ------------------------------------------------------------------------------------------------ extras (a loose "extras" subfolder, synced file-by-file) */
+/* Streams each file straight to its final destination - no temp zip, no re-reading what was just
+ * written. Avoids the zip path's double round-trip through the SD card for the same bytes. */
+
+static bool is_zip_path(const char *path) {
+  const char *dot = strrchr(path, '.');
+  return dot && !strcasecmp(dot, ".zip");
+}
+
+typedef struct {
+  char rel[300]; /* relative to the extras root, e.g. "musica/BGM_1.ctm" */
+  uint64_t size;
+} extras_file;
+
+#define EXTRAS_FILES_MAX 256
+#define EXTRAS_DIRS_MAX 32
+
+/* Iterative (not recursive) breadth-first walk of extras_root, so it never nests list_dir() calls
+ * before copying g_es out (list_dir() reuses one shared buffer - see scan_game()'s own memcpy for
+ * the same reason). Depth/fan-out is bounded by EXTRAS_DIRS_MAX/EXTRAS_FILES_MAX, not unwound
+ * recursion, so a malformed catalog can't blow the stack. Returns the file count, or -1 if any
+ * PROPFIND in the walk failed (nothing partial is kept by the caller). */
+static int extras_list_recursive(const char *extras_root, extras_file *out, int max) {
+  static char pending[EXTRAS_DIRS_MAX][300];
+  static char full[420];
+  static dav_entry top[ES_MAX];
+  int npending = 1, head = 0, nfiles = 0;
+  pending[0][0] = '\0';
+  while (head < npending) {
+    const char *dirrel = pending[head++];
+    int ntop, i;
+    if (dirrel[0]) snprintf(full, sizeof full, "%s/%s", extras_root, dirrel);
+    else snprintf(full, sizeof full, "%s", extras_root);
+    ntop = list_dir(full);
+    if (ntop < 0) return -1;
+    if (ntop > ES_MAX) ntop = ES_MAX;
+    memcpy(top, g_es, sizeof top[0] * (size_t)ntop);
+    for (i = 0; i < ntop; i++) {
+      char rel[300];
+      if (tr_skip_name(top[i].name) || !strcmp(top[i].name, "__MACOSX")) continue;
+      if (dirrel[0]) snprintf(rel, sizeof rel, "%s/%s", dirrel, top[i].name);
+      else snprintf(rel, sizeof rel, "%s", top[i].name);
+      if (top[i].is_dir) {
+        if (npending < EXTRAS_DIRS_MAX) snprintf(pending[npending++], sizeof pending[0], "%s", rel);
+      } else if (nfiles < max) {
+        snprintf(out[nfiles].rel, sizeof out[0].rel, "%s", rel);
+        out[nfiles].size = top[i].size;
+        nfiles++;
+      }
+    }
+  }
+  return nfiles;
+}
+
+/* Streams one file straight to dest_abs_rel (relative to sdmc:/, no leading slash), via a .nsdtmp
+ * sibling and an atomic rename - the same safety pattern extras_download_and_extract() already
+ * uses per zip entry. */
+/* Like sink_file(), but reports no progress of its own: extras_sync_folder() already tracks
+ * cumulative bytes across every file in the sync and calls set_extras_progress() once per file -
+ * letting this chunk-level write also call it (as sink_file() does for the single-zip download)
+ * would stomp that cumulative total with this one file's own, much smaller, total. */
+typedef struct { FILE *f; uint64_t got, max; bool over; } file_sink_quiet;
+static size_t sink_file_quiet(char *ptr, size_t a, size_t b, void *ud) {
+  file_sink_quiet *x = ud;
+  size_t n = a * b;
+  if (cancelled()) return 0;
+  if (x->got + n > x->max) { x->over = true; return 0; }
+  if (fwrite(ptr, 1, n, x->f) != n) return 0;
+  x->got += n;
+  return n;
+}
+
+static bool extras_fetch_one(const char *src_webdav_path, const char *dest_abs_rel) {
+  static char dst[460], wtmp[480];
+  FILE *f;
+  bool got;
+  const char *slash = strrchr(dest_abs_rel, '/');
+  if (slash) { char dirrel[440]; snprintf(dirrel, sizeof dirrel, "%.*s", (int)(slash - dest_abs_rel), dest_abs_rel); extras_mkdir_p(dirrel); }
+  snprintf(dst, sizeof dst, "sdmc:/%s", dest_abs_rel);
+  snprintf(wtmp, sizeof wtmp, "%s.nsdtmp", dst);
+  f = fopen(wtmp, "wb");
+  if (!f) return false;
+  {
+    file_sink_quiet fs = {f, 0, 2048ull * 1024u * 1024u, false};
+    got = http("GET", src_webdav_path, NULL, NULL, false, false, sink_file_quiet, &fs);
+    fclose(f);
+    if (!got || cancelled() || fs.over) { remove(wtmp); return false; }
+  }
+  remove(dst);
+  if (rename(wtmp, dst) != 0) { remove(wtmp); return false; }
+  return true;
+}
+
+/* Syncs extras_root (a WebDAV folder) onto dest_folder file-by-file: lists it, HEADs every file to
+ * skip ones whose ETag matches the sidecar, downloads the rest straight to their destination, then
+ * (only once every download in this pass succeeded) HEADs every file again to write a sidecar that
+ * reflects their current state - never marks a file cached from a run that didn't finish. */
+static bool extras_sync_folder(const char *extras_root, const char *dest_folder) {
+  static extras_file files[EXTRAS_FILES_MAX];
+  static bool needs[EXTRAS_FILES_MAX];
+  static char sidecar[360], sidecar_text[16384], src_path[460], dest_abs_rel[440], etag[96];
+  int nfiles, i;
+  uint64_t total_bytes = 0, done_bytes = 0;
+  FILE *sf;
+
+  if (!extras_dest_ok(dest_folder)) return false;
+  nfiles = extras_list_recursive(extras_root, files, EXTRAS_FILES_MAX);
+  if (nfiles < 0) return false;
+
+  extras_sidecar_path(extras_root, sidecar, sizeof sidecar); /* slugs the whole "<game>/extras" path, so this never collides with the old per-zip sidecar for the same game */
+  sidecar_text[0] = '\0';
+  slurp(sidecar, sidecar_text, sizeof sidecar_text);
+
+  for (i = 0; i < nfiles && !cancelled(); i++) {
+    snprintf(src_path, sizeof src_path, "%s/%s", extras_root, files[i].rel);
+    if (!fetch_etag(src_path, etag, sizeof etag, NULL)) return false;
+    {
+      char cached[96];
+      needs[i] = !port_sidecar_get(sidecar_text, files[i].rel, cached, sizeof cached) || strcmp(cached, etag) != 0;
+    }
+    if (needs[i]) total_bytes += files[i].size;
+  }
+  if (cancelled()) return false;
+
+  set_extras_progress(0, total_bytes);
+  for (i = 0; i < nfiles && !cancelled(); i++) {
+    if (!needs[i]) continue;
+    snprintf(src_path, sizeof src_path, "%s/%s", extras_root, files[i].rel);
+    snprintf(dest_abs_rel, sizeof dest_abs_rel, "%s/%s", dest_folder + 1, files[i].rel);
+    if (!tr_path_ok(dest_abs_rel)) return false;
+    if (!extras_fetch_one(src_path, dest_abs_rel)) return false;
+    done_bytes += files[i].size;
+    set_extras_progress(done_bytes, total_bytes);
+  }
+  if (cancelled()) return false;
+
+  sf = fopen(sidecar, "wb");
+  if (!sf) return false;
+  for (i = 0; i < nfiles; i++) {
+    snprintf(src_path, sizeof src_path, "%s/%s", extras_root, files[i].rel);
+    if (!fetch_etag(src_path, etag, sizeof etag, NULL)) { fclose(sf); return false; }
+    fprintf(sf, "%s\t%s\n", files[i].rel, etag);
+  }
+  fclose(sf);
+  return true;
+}
+
 static int g_install_index = -1;
 
 static void run_extras_job(void) {
@@ -692,20 +846,26 @@ static void run_extras_job(void) {
    * otherwise never start while this very wait loop is waiting on the installer itself (Final
    * finding 1). See the matching start()/g_net_busy split below. */
   __atomic_store_n(&g_net_busy, true, __ATOMIC_RELEASE);
-  extras_sidecar_path(e->name, sidecar, sizeof sidecar);
-  slurp(sidecar, stored_etag, sizeof stored_etag);
-  trim_newline(stored_etag);
-  alog("Ports: extras for '%s': checking %s", e->name, e->extras_path);
-  if (!fetch_etag(e->extras_path, fresh_etag, sizeof fresh_etag, &zip_size)) { alog("Ports: extras for '%s': could not read the zip's etag", e->name); set_extras_state(PRT_EXTRAS_ERROR); return; }
-  if (port_extras_up_to_date(stored_etag, fresh_etag)) { alog("Ports: extras for '%s': already up to date (etag unchanged), skipping the download", e->name); set_extras_state(PRT_EXTRAS_DONE); return; }
-  alog("Ports: extras for '%s': downloading %llu bytes and extracting into %s", e->name, (unsigned long long)zip_size, e->extras_dest);
-  if (!extras_download_and_extract(e->extras_path, e->extras_dest, zip_size)) { alog("Ports: extras for '%s': download/extraction failed", e->name); set_extras_state(PRT_EXTRAS_ERROR); return; }
-  alog("Ports: extras for '%s': done", e->name);
-  /* the sidecar is written only now, after extraction fully finished - Review Focus: never trust a stored
-   * ETag for an extraction that didn't complete */
-  {
-    FILE *f = fopen(sidecar, "wb");
-    if (f) { fprintf(f, "%s\n", fresh_etag); fclose(f); }
+  if (is_zip_path(e->extras_path)) {
+    extras_sidecar_path(e->name, sidecar, sizeof sidecar);
+    slurp(sidecar, stored_etag, sizeof stored_etag);
+    trim_newline(stored_etag);
+    alog("Ports: extras for '%s': checking %s", e->name, e->extras_path);
+    if (!fetch_etag(e->extras_path, fresh_etag, sizeof fresh_etag, &zip_size)) { alog("Ports: extras for '%s': could not read the zip's etag", e->name); set_extras_state(PRT_EXTRAS_ERROR); return; }
+    if (port_extras_up_to_date(stored_etag, fresh_etag)) { alog("Ports: extras for '%s': already up to date (etag unchanged), skipping the download", e->name); set_extras_state(PRT_EXTRAS_DONE); return; }
+    alog("Ports: extras for '%s': downloading %llu bytes and extracting into %s", e->name, (unsigned long long)zip_size, e->extras_dest);
+    if (!extras_download_and_extract(e->extras_path, e->extras_dest, zip_size)) { alog("Ports: extras for '%s': download/extraction failed", e->name); set_extras_state(PRT_EXTRAS_ERROR); return; }
+    alog("Ports: extras for '%s': done", e->name);
+    /* the sidecar is written only now, after extraction fully finished - Review Focus: never trust a stored
+     * ETag for an extraction that didn't complete */
+    {
+      FILE *f = fopen(sidecar, "wb");
+      if (f) { fprintf(f, "%s\n", fresh_etag); fclose(f); }
+    }
+  } else {
+    alog("Ports: extras for '%s': syncing %s", e->name, e->extras_path);
+    if (!extras_sync_folder(e->extras_path, e->extras_dest)) { alog("Ports: extras for '%s': sync failed", e->name); set_extras_state(PRT_EXTRAS_ERROR); return; }
+    alog("Ports: extras for '%s': done", e->name);
   }
   set_extras_state(PRT_EXTRAS_DONE);
 }

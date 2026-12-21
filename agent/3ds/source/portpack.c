@@ -21,6 +21,27 @@ bool port_extras_up_to_date(const char *stored_etag, const char *fresh_etag) {
   return stored_etag[0] != '\0' && !strcmp(stored_etag, fresh_etag);
 }
 
+bool port_sidecar_get(const char *sidecar_text, const char *rel, char *out_etag, size_t cap) {
+  size_t rlen = strlen(rel);
+  const char *p = sidecar_text;
+  out_etag[0] = '\0';
+  while (*p) {
+    const char *eol = strchr(p, '\n');
+    size_t linelen = eol ? (size_t)(eol - p) : strlen(p);
+    if (linelen > rlen && !strncmp(p, rel, rlen) && p[rlen] == '\t') {
+      const char *v = p + rlen + 1;
+      const char *end = eol ? eol : p + linelen;
+      size_t vlen = (size_t)(end - v);
+      if (vlen >= cap) vlen = cap - 1;
+      memcpy(out_etag, v, vlen);
+      out_etag[vlen] = '\0';
+      return true;
+    }
+    p = eol ? eol + 1 : p + linelen;
+  }
+  return false;
+}
+
 /* Finds a line that starts with "key:" (byte-exact, case-sensitive - the catalog's own field
  * names) and copies its trimmed value into out. Trims leading spaces, and trailing spaces/\r (a
  * markdown hard line break leaves two trailing spaces). Returns false if the key's line isn't

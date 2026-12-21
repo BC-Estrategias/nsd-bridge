@@ -27,6 +27,21 @@ int main(void) {
   assert(port_extras_up_to_date("\"abc123\"", "\"def456\"") == false);
 
   {
+    /* the per-file sidecar for the loose-files extras sync: "relpath\tetag\n" lines */
+    const char *sidecar = "musica/BGM_1.ctm\t\"aaa\"\nmovies/op_ds.ctv\t\"bbb\"\n";
+    char etag[96];
+    assert(port_sidecar_get(sidecar, "movies/op_ds.ctv", etag, sizeof etag) == true);
+    assert(!strcmp(etag, "\"bbb\""));
+    assert(port_sidecar_get(sidecar, "musica/BGM_1.ctm", etag, sizeof etag) == true);
+    assert(!strcmp(etag, "\"aaa\""));
+    assert(port_sidecar_get(sidecar, "musica/BGM_2.ctm", etag, sizeof etag) == false);
+    assert(etag[0] == '\0');
+    /* a prefix of another entry's name must not false-match ("musica/BGM_1" vs "musica/BGM_11.ctm") */
+    assert(port_sidecar_get("musica/BGM_11.ctm\t\"ccc\"\n", "musica/BGM_1", etag, sizeof etag) == false);
+    assert(port_sidecar_get("", "musica/BGM_1.ctm", etag, sizeof etag) == false);
+  }
+
+  {
     /* the real Chrono Trigger info.md, byte for byte: backslash-escaped brackets, trailing
      * double-space markdown hard breaks, "n" + UTF8_a_tilde + "o" checked for extras mandatoriness */
     const char *text =

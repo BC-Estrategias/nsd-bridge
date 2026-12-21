@@ -1,11 +1,12 @@
-/* Ports catalog (3DS game ports): a public, read-only Nextcloud WebDAV share, one folder per game,
- * every file loose directly in that folder (no subfolders). A single info.md per game carries every
- * field (team, which console families it supports, release status, install source); the install
- * source is either a GitHub release URL ("Instalação: github", with a "Repositório:" line) or a
- * single loose .cia file found in the folder ("Instalação: cia") - never both. An optional loose
- * .zip is extras content, extracted under the SD folder info.md's "Pasta:" line names. The actual
- * .cia download and AM install is delegated entirely to installer_enqueue_url() (installer.h); this
- * module only scans the catalog and decides what to show and what to install. */
+/* Ports catalog (3DS game ports): a public, read-only Nextcloud WebDAV share, one folder per game.
+ * A single info.md per game carries every field (team, which console families it supports, release
+ * status, install source); the install source is either a GitHub release URL ("Instalação: github",
+ * with a "Repositório:" line) or a single loose .cia file found in the folder ("Instalação: cia") -
+ * never both. Optional extras content is either a loose .zip (downloaded whole, then extracted) or
+ * an "extras" subfolder (synced file-by-file, no zip round-trip - the newer, faster format); either
+ * one lands under the SD folder info.md's "Pasta:" line names. The actual .cia download and AM
+ * install is delegated entirely to installer_enqueue_url() (installer.h); this module only scans
+ * the catalog and decides what to show and what to install. */
 #ifndef PORTS_H
 #define PORTS_H
 
@@ -22,8 +23,8 @@ typedef struct {
   char cia_url[600];      /* fully resolved URL to download the .cia from (Nextcloud: token embedded, path percent-encoded) */
   bool has_sha256;         /* always false for this catalog's current format; kept for a possible future hash field */
   uint8_t sha256[32];
-  bool has_extras;        /* a loose .zip exists in the game folder and info.md's "Arquivos:" isn't "não" */
-  char extras_path[360];  /* this port's "<game>/<name>.zip" WebDAV path */
+  bool has_extras;        /* a loose .zip or an "extras" subfolder exists and info.md's "Arquivos:" isn't "não" */
+  char extras_path[360];  /* WebDAV path to either "<game>/<name>.zip" or "<game>/extras" - told apart by a ".zip" suffix */
   bool extras_mandatory;  /* info.md's "Arquivos: sim" (not "opcional") */
   char extras_desc[160];  /* info.md's "Conteúdo:", one line */
   char extras_dest[128];  /* info.md's "Pasta:" - the SD folder the extras zip is extracted under, e.g. "/3ds/chrono-trigger-3ds" */

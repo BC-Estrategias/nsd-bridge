@@ -4,12 +4,18 @@
 #define PORTPACK_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 bool port_hex32_to_bytes(const char *hex64, uint8_t out[32]); /* exactly 64 lowercase hex chars -> 32 bytes; false otherwise */
 
 /* An empty stored_etag means "never successfully extracted", so always re-download. */
 bool port_extras_up_to_date(const char *stored_etag, const char *fresh_etag);
+
+/* Looks up one "relpath\tetag\n" line in a loose-files extras sidecar (one line per file, built by
+ * the syncing code, not by this parser). An exact match on relpath only - "musica/BGM_1" must not
+ * match a stored "musica/BGM_11.ctm" line. False (and out_etag left empty) when rel isn't found. */
+bool port_sidecar_get(const char *sidecar_text, const char *rel, char *out_etag, size_t cap);
 
 /* "Liberação:" in info.md: PORT_RELEASE_TEST only shows with the shared hidden-games mode on
  * (the same L+Y toggle Translations uses), PORT_RELEASE_PUBLIC always shows, PORT_RELEASE_OFF
