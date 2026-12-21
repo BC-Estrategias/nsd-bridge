@@ -6,6 +6,12 @@
   extra package (bonus videos, remastered audio, etc.) — NSD Bridge shows what it contains and lets you
   choose whether to include it, unless the port's team marks it as required. The catalog is cached on the
   SD card and refreshed quietly in the background, so reopening Ports is instant.
+- **Extras can be a loose `extras` folder instead of a zip** — synced file by file, with no round-trip
+  through a temporary zip on the SD card. Much faster on a slow connection; a game's catalog folder can
+  keep using a single zip instead, and a zip still takes priority if a folder somehow has both.
+- **Extras show live download progress** (percent and MB) instead of a static "checking" message.
+- **Installing from a URL no longer shows the source's domain on the top screen** — applies to Ports,
+  Sources, QR installs, and typed-in URLs alike.
 
 ## 2.3.5 — Offers to reboot after installing a translation or mod
 - **A successful translation or mod install now asks whether to reboot the console** — press **A** to
