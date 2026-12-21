@@ -475,7 +475,9 @@ static bool load_cache(void) {
 /* ------------------------------------------------------------------------------------------------ worker thread */
 /* ------------------------------------------------------------------------------------------------ extras (a loose .zip in the game folder) */
 #define EXTRAS_DIR "sdmc:/3ds/nintendo-dev-agent/cache"
-#define ZBUF (32u * 1024u)
+#define ZBUF (256u * 1024u) /* each fread/fwrite is a 3DS FS IPC call with real fixed latency; 32 KiB made
+                             * that the dominant cost on a 500+ MB extras zip (observed ~45-90 KiB/s
+                             * sustained on two different consoles) - a bigger chunk cuts the call count 8x. */
 
 static void extras_sidecar_path(const char *name, char *out, size_t cap) {
   size_t i, n = strlen(name);
