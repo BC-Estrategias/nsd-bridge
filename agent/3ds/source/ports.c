@@ -172,7 +172,15 @@ static bool http(const char *method, const char *path, const char *depth, const 
   long http_code = 0;
   curl_easy_reset(g_c);
   apply_opts(g_c, method, path);
-  if (nobody) curl_easy_setopt(g_c, CURLOPT_NOBODY, 1L); /* a true HEAD: no response body at all, not just a discarded one */
+  if (nobody) {
+    curl_easy_setopt(g_c, CURLOPT_NOBODY, 1L); /* a true HEAD: no response body at all, not just a discarded one */
+    /* a HEAD response is a few bytes - CONNECTTIMEOUT only covers the connect phase, and
+     * LOW_SPEED_TIME never engages if the server accepts the connection but then never answers
+     * at all, so a stalled HEAD (seen for real on a flaky home network) could otherwise hang
+     * forever with no error, no log line, and no way to cancel between calls. 60s is generous
+     * for a HEAD and never applies to the much larger GET downloads, which need real time. */
+    curl_easy_setopt(g_c, CURLOPT_TIMEOUT, 60L);
+  }
   curl_easy_setopt(g_c, CURLOPT_WRITEFUNCTION, sink);
   curl_easy_setopt(g_c, CURLOPT_WRITEDATA, ud);
   if (depth) { static char dh[24]; snprintf(dh, sizeof dh, "Depth: %s", depth); hdr = curl_slist_append(hdr, dh); }
@@ -806,8 +814,9 @@ static bool extras_sync_folder(const char *extras_root, const char *dest_folder)
   sf = fopen(sidecar, "wb");
   if (!sf) return false;
   for (i = 0; i < nfiles; i++) {
+    if (cancelled()) { fclose(sf); remove(sidecar); return false; }
     snprintf(src_path, sizeof src_path, "%s/%s", extras_root, files[i].rel);
-    if (!fetch_etag(src_path, etag, sizeof etag, NULL)) { fclose(sf); return false; }
+    if (!fetch_etag(src_path, etag, sizeof etag, NULL)) { fclose(sf); remove(sidecar); return false; }
     fprintf(sf, "%s\t%s\n", files[i].rel, etag);
   }
   fclose(sf);
