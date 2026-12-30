@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.4.1 — HTTPS fix for Let's Encrypt's new root
+- **Fixes catalogs hosted on a server using Let's Encrypt's new "ISRG Root YR" certificate
+  chain failing to load** ("curl 60", a certificate verification error). Let's Encrypt began
+  rolling out this new root in late 2026; it isn't in Mozilla's trust store yet, so it wasn't
+  in the CA bundle this app embeds. That root is now added directly. Affects any catalog or
+  update source hosted on a server that has moved to this new chain — most visibly Nextcloud
+  shares on managed hosts that don't let the owner choose which certificate chain is served.
+
 ## 2.4.0 — Ports
 - **A new "Ports" entry on the main menu**, below Mods: a catalog of 3DS game ports, each installed either
   straight from a GitHub release or from a single `.cia` file in the catalog. A port can offer an optional
